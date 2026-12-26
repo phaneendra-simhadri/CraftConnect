@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import hmac
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 import httpx
@@ -9,19 +13,37 @@ def normalize_number(raw: str) -> str:
     return (raw or "").strip().lower()
 
 
-def from_twilio(form: dict) -> dict:
-    media_count = int(form.get("NumMedia", "0") or "0")
-    return {
-        "channel": "whatsapp",
-        "user_id": normalize_number(form.get("From", "")),
-        "text": (form.get("Body", "") or "").strip(),
-        "media_url": form.get("MediaUrl0") if media_count else None,
-        "media_type": form.get("MediaContentType0") if media_count else None,
-    }
+def signature_is_valid(urls: list[str], form: dict, signature: str) -> bool:
+    """Twilio signs the exact webhook URL and the form with the account's auth token.
+
+    Behind a proxy or tunnel the server cannot be sure which URL Twilio called, so it may offer
+    several. That is safe: nobody can sign any of them without the token.
+    """
+    fields = "".join(key + str(form[key]) for key in sorted(form))
+    for url in urls:
+        digest = hmac.new(settings.twilio_auth_token.encode(), (url + fields).encode(), hashlib.sha1)
+        expected = base64.b64encode(digest.digest())
+        if hmac.compare_digest(expected, signature.encode()):
+            return True
+    return False
+
+
+async def download_media(url: str) -> bytes:
+    """Fetch a WhatsApp attachment, sending the account's credentials to Twilio and nobody else."""
+    target = urlparse(url)
+    host = target.hostname or ""
+    if target.scheme != "https" or not (host == "twilio.com" or host.endswith(".twilio.com")):
+        raise ValueError("not a Twilio media URL")
+    auth = (settings.twilio_account_sid, settings.twilio_auth_token) if settings.twilio_enabled else None
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.get(url, auth=auth, follow_redirects=True)
+        response.raise_for_status()
+        return response.content
 
 
 def twiml(messages: list[str]) -> str:
-    body = "".join(f"<Message>{escape(m)}</Message>" for m in messages if m)
+    text = "\n\n".join(m for m in messages if m)
+    body = f"<Message>{escape(text)}</Message>" if text else ""
     return f"<?xml version='1.0' encoding='UTF-8'?><Response>{body}</Response>"
 
 
@@ -42,11 +64,3 @@ def send_whatsapp(to: str, body: str) -> bool:
         return response.status_code < 300
     except Exception:
         return False
-
-
-def absolute_buyer_url(path: str) -> str:
-    if not path:
-        return ""
-    if settings.public_base_url:
-        return f"{settings.public_base_url}{path}"
-    return path

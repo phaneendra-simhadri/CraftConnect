@@ -143,6 +143,7 @@ body {
 @keyframes pulse { 50% { opacity: 0.6; } }
 
 .card {
+  flex-shrink: 0;
   background: #fff;
   border-radius: 12px;
   overflow: hidden;

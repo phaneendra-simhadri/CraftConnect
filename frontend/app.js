@@ -158,7 +158,7 @@ async function sendSellerAnswer(text) {
 
 async function pollSeller() {
   try {
-    const res = await fetch("/api/seller/questions?session_id=" + (sessionId || ""));
+    const res = await fetch("/api/seller/questions", { headers: { "X-Session-Id": sessionId || "" } });
     const data = await res.json();
     const fresh = (data.questions || []).filter((q) => !seenQ[q.question_id]);
     fresh.forEach((q) => {
@@ -177,7 +177,7 @@ async function pollSeller() {
 
 async function pollOrders() {
   try {
-    const res = await fetch("/api/orders?session_id=" + (sessionId || ""));
+    const res = await fetch("/api/orders", { headers: { "X-Session-Id": sessionId || "" } });
     const data = await res.json();
     (data.orders || []).forEach((o) => {
       if (seenOrders[o.id]) return;

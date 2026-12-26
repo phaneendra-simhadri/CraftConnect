@@ -195,7 +195,7 @@ def build():
         "        |  POST /webhook/twilio                        |  POST /api/buyer/ask\n"
         "        v                                              v\n"
         "  +===========================================================================+\n"
-        "  |                     FastAPI application (app.py)                          |\n"
+        "  |                     FastAPI application (backend/)                        |\n"
         "  |                                                                           |\n"
         "  |  MAKER LOOP                                  BUYER LOOP                    |\n"
         "  |  transport -> interview -> ledger            ask -> kb_answer(facts +      |\n"
@@ -406,16 +406,16 @@ def build():
         [
             "Async-friendly for concurrent webhook calls and media downloads.",
             "Minimal boilerplate and automatic request parsing for form posts (Twilio) and multipart uploads (photos).",
-            "Same language as the OpenAI SDK and the rest of the AI tooling, so a single file can contain the whole system.",
+            "Same language as the OpenAI SDK and the rest of the AI tooling, so one language covers the whole system.",
         ],
     )
-    h2(doc, "7.6 Single-file app (app.py)")
+    h2(doc, "7.6 One command (app.py)")
     bullets(
         doc,
         [
             "The challenge is an overnight prototype: one command, no setup, no missing files.",
-            "app.py auto-installs dependencies, embeds the backend and both UIs, starts the server, opens the browser, and (with --live) starts the tunnel.",
-            "A modular backend/frontend version exists for readability and extension and mirrors the full flow: maker interview, guard, buyer storefront, knowledge-base Q&A with seller escalation, and orders.",
+            "app.py auto-installs dependencies, starts the FastAPI app in backend/ with the pages in frontend/, opens the browser, and (with --live) starts the tunnel.",
+            "There is one implementation. app.py only launches it, so a fix is made once.",
         ],
     )
     h2(doc, "7.7 In-memory sessions (trade-off)")

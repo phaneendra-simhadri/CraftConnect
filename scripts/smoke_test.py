@@ -46,7 +46,12 @@ def run_interview(sid):
     for answer in ANSWERS:
         reply = chat(answer, sid)
         reply = chat("Yes", sid)
-    return reply
+    check("asks for a photo", reply["stage"] == "photo", reply["stage"])
+    return client.post(
+        "/api/photo",
+        data={"session_id": sid},
+        files={"image": ("piece.jpg", b"\xff\xd8\xff\xe0fake", "image/jpeg")},
+    ).json()
 
 
 def main():
@@ -73,63 +78,65 @@ def main():
     )
 
     published = chat("publish", sid)
+    pid = published["product_id"]
+    maker = {"X-Session-Id": sid}
     check("publish works", (published.get("listing") or {}).get("published") is True)
     check("buyer url present", bool(published.get("buyer_url")))
 
-    listing = client.get(f"/api/listing/{sid}").json()
+    listing = client.get(f"/api/listing/{pid}").json()
     facts = listing.get("facts", [])
     check("listing has facts", len(facts) >= len(ANSWERS) and len(facts) > 0, str(len(facts)))
     fact_types = {f["type"] for f in facts}
     check("core fact types captured", {"identity", "colour", "material", "care", "price"} <= fact_types, str(fact_types))
     check("listing has provenance claims", len(listing.get("claims", [])) > 0)
 
-    buyer = client.get(f"/buyer/{sid}")
+    buyer = client.get(f"/buyer/{pid}")
     check("buyer page served", buyer.status_code == 200)
     check("shop page served", client.get("/shop").status_code == 200)
-    check("product page served", client.get(f"/shop/{sid}").status_code == 200)
+    check("product page served", client.get(f"/shop/{pid}").status_code == 200)
 
     catalog = client.get("/api/catalog").json()
-    product = next((p for p in catalog["products"] if p["id"] == sid), None)
+    product = next((p for p in catalog["products"] if p["id"] == pid), None)
     check("catalog has product", product is not None)
     check("catalog shows price", product and product["price"] == 1200)
 
     a1 = client.post(
         "/api/buyer/ask",
-        json={"product_id": sid, "buyer_id": "b1", "question": "Is it machine washable?"},
+        json={"product_id": pid, "buyer_id": "b1", "question": "Is it machine washable?"},
     ).json()
     check("care question answered", a1["status"] == "answered", str(a1))
     a2 = client.post(
         "/api/buyer/ask",
-        json={"product_id": sid, "buyer_id": "b1", "question": "When will my order arrive?"},
+        json={"product_id": pid, "buyer_id": "b1", "question": "When will my order arrive?"},
     ).json()
     check("delivery question answered", a2["status"] == "answered", str(a2))
     a3 = client.post(
         "/api/buyer/ask",
-        json={"product_id": sid, "buyer_id": "b1", "question": "How long does it take to make?"},
+        json={"product_id": pid, "buyer_id": "b1", "question": "How long does it take to make?"},
     ).json()
     check("making-time question answered", a3["status"] == "answered", str(a3))
     a4 = client.post(
         "/api/buyer/ask",
-        json={"product_id": sid, "buyer_id": "b1", "question": "Can you make it in bright pink?"},
+        json={"product_id": pid, "buyer_id": "b1", "question": "Can you make it in bright pink?"},
     ).json()
     check("unknown question escalated", a4["status"] == "pending", str(a4))
 
-    seller_q = client.get(f"/api/seller/questions?session_id={sid}").json()
+    seller_q = client.get(f"/api/seller/questions", headers=maker).json()
     check("seller has pending question", len(seller_q["questions"]) >= 1)
     answered = client.post(
         "/api/seller/answer",
         json={"session_id": sid, "answer": "Yes, pink is possible and takes one extra week."},
     ).json()
     check("seller answer accepted", answered.get("ok") is True)
-    thread = client.get(f"/api/buyer/thread/{sid}").json()
+    thread = client.get(f"/api/buyer/thread/{pid}").json()
     check("buyer sees answer", any(x["status"] == "answered" and "pink" in x["answer"].lower() for x in thread["qa"]))
 
     order = client.post(
         "/api/buyer/order",
-        json={"product_id": sid, "buyer_id": "b1", "name": "Asha", "contact": "+910000000000", "quantity": 2},
+        json={"product_id": pid, "buyer_id": "b1", "name": "Asha", "contact": "+910000000000", "quantity": 2},
     ).json()
     check("order placed", bool(order.get("order_id")), str(order))
-    orders = client.get(f"/api/orders?session_id={sid}").json()
+    orders = client.get(f"/api/orders", headers=maker).json()
     check("seller sees order", any(o["id"] == order["order_id"] for o in orders["orders"]))
 
     restarted = chat("Start a new listing", sid)
@@ -167,14 +174,16 @@ def main():
     }
     for _ in range(40):
         session2 = store.get(sid2)
-        if session2.stage == "review":
+        if session2.stage == "photo":
             break
         key = interview.QUESTIONS[session2.q_index]["key"] if session2.q_index < len(interview.QUESTIONS) else None
         text = topup.get(key, "Yes")
         reply = chat(text, sid2)
         if reply["stage"] == "confirm":
             chat("Yes", sid2)
-    listing2 = client.get(f"/api/listing/{sid2}").json()
+    client.post("/api/photo", data={"session_id": sid2}, files={"image": ("p.png", b"x", "image/png")})
+    pid2 = chat("publish", sid2)["product_id"]
+    listing2 = client.get(f"/api/listing/{pid2}").json()
     check(
         "care fallback when unconfirmed",
         "not yet confirmed" in listing2["safe"]["care"].lower(),

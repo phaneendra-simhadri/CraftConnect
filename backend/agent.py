@@ -1,9 +1,7 @@
 from urllib.parse import quote
 
-from . import buyer
 from . import draft as draft_module
 from . import guard, interview, openai_client
-from .ledger import Ledger
 from .sessions import Session
 
 INTRO = (
@@ -24,6 +22,14 @@ SAMPLE_FACTS = [
     {"type": "cultural", "text": "A family motif; the meaning is not documented here"},
     {"type": "price", "text": "1200"},
 ]
+
+
+SAMPLE_PHOTO = (
+    b"<svg xmlns='http://www.w3.org/2000/svg' width='600' height='450'>"
+    b"<rect width='600' height='450' fill='#284b8c'/>"
+    b"<text x='300' y='235' font-family='sans-serif' font-size='34' fill='#fff' "
+    b"text-anchor='middle'>Indigo Shawl</text></svg>"
+)
 
 
 def _reply(messages, quick_replies=None, listing=None, stage=None, buyer_path=None):
@@ -76,9 +82,20 @@ def _commit_pending(session: Session):
     session.pending_facts = []
 
 
+def _ask_photo(session: Session, message: str):
+    session.stage = "photo"
+    return _reply(message, stage=session.stage)
+
+
 def _advance(session: Session):
     session.q_index += 1
     if session.q_index >= len(interview.QUESTIONS):
+        if not session.photo:
+            return _ask_photo(
+                session,
+                "Last step: send me a *photo* of this exact piece so I can put it on your shop page "
+                "(tap the camera icon here, or send the image on WhatsApp).",
+            )
         return _listing_reply(session, prefix="All facts confirmed.")
     return _ask_question(session)
 
@@ -97,7 +114,7 @@ def _listing_payload(session: Session):
         "removed": audit["removed"],
         "claims": audit["claims"],
         "published": session.published,
-        "buyer_path": f"/buyer/{quote(session.id)}",
+        "buyer_path": f"/buyer/{quote(session.product_id)}",
     }
 
 
@@ -140,10 +157,8 @@ def _listing_reply(session: Session, prefix: str = ""):
 
 
 def start(session: Session):
+    session.new_listing()
     session.stage = "interview"
-    session.q_index = 0
-    session.audit = None
-    session.published = False
     return _reply(
         [
             INTRO,
@@ -161,14 +176,18 @@ def _handle_english(session: Session, text: str):
     text = (text or "").strip()
     if not text:
         return _reply("Please send a message or a voice note.", stage=session.stage)
-    session.log("user", text)
 
     if session.stage == "idle":
         return start(session)
 
-    if session.stage == "review" and not interview.is_publish(text) and interview.is_new_listing(text):
-        session.ledger = Ledger()
+    if interview.is_new_listing(text) and not interview.is_publish(text):
         return start(session)
+
+    if session.stage == "photo":
+        return _ask_photo(
+            session,
+            "Please send a *photo* of this piece - I need it before I can publish to your shop page.",
+        )
 
     if session.stage == "confirm":
         if interview.is_confirm(text):
@@ -204,7 +223,11 @@ def _handle_english(session: Session, text: str):
 
     if session.stage == "review":
         if interview.is_publish(text):
-            buyer.publish_product(session)
+            if not session.photo:
+                return _ask_photo(
+                    session, "I still need a *photo* of this piece before publishing. Please send it now."
+                )
+            session.published = True
             return _reply(
                 [
                     "Published. Share this buyer page - it answers care, the exact piece, "
@@ -213,7 +236,7 @@ def _handle_english(session: Session, text: str):
                 ["Start a new listing"],
                 listing=_listing_payload(session),
                 stage=session.stage,
-                buyer_path=f"/buyer/{quote(session.id)}",
+                buyer_path=f"/buyer/{quote(session.product_id)}",
             )
         facts = openai_client.extract_facts("correction", "The maker is correcting the listing.", text)
         if not facts:
@@ -225,8 +248,9 @@ def _handle_english(session: Session, text: str):
 
 
 def load_sample(session: Session):
-    session.ledger = Ledger()
+    session.new_listing()
     session.ledger.add_many(SAMPLE_FACTS)
+    session.photo = {"bytes": SAMPLE_PHOTO, "content_type": "image/svg+xml"}
     session.q_index = len(interview.QUESTIONS)
     session.price = openai_client.parse_price(
         next((f["text"] for f in SAMPLE_FACTS if f["type"] == "price"), "")
@@ -236,15 +260,19 @@ def load_sample(session: Session):
     )
 
 
-def handle_photo(session: Session) -> str:
+def handle_photo(session: Session):
+    """The maker's photo is already stored on the session."""
+    if session.stage == "photo":
+        return _listing_reply(session, prefix="Photo received. Here is your listing.")
     message = "Got your photo - I'll show this exact photo on the buyer page."
     if session.stage == "interview" and _current_question(session)["key"] == "photo":
         session.pending_facts = [
             {"type": "photo", "text": "The attached photo shows the exact piece the buyer will receive."}
         ]
-        message += " Is that correct?"
         session.stage = "confirm"
-    return message
+        return _reply(message + " Is that correct?", ["Yes", "No, let me fix it"], stage=session.stage)
+    listing = _listing_payload(session) if session.audit else None
+    return _reply(message, listing=listing, stage=session.stage)
 
 
 def handle_message(session: Session, text: str):
@@ -256,7 +284,7 @@ def handle_message(session: Session, text: str):
         if english:
             text = english
     reply = _handle_english(session, text)
-    language = getattr(session, "language_name", "English")
+    language = session.language_name
     if language and language.lower() != "english":
         reply["messages"] = [
             openai_client.translate_from_english(message, language) for message in reply["messages"]

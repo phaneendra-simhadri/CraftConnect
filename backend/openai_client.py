@@ -2,7 +2,7 @@ import json
 import re
 from typing import Any, Optional
 
-from . import prompts
+from . import grounding, prompts
 from .config import settings
 
 try:
@@ -189,7 +189,7 @@ def extract_facts(question_type: str, question: str, answer: str) -> list[dict]:
         facts = payload.get("facts") or []
         cleaned = []
         for fact in facts:
-            text = str(fact.get("text", "")).strip()
+            text = _clean_sentence(str(fact.get("text", "")))
             if text:
                 cleaned.append({"type": question_type, "text": text})
         return cleaned or _mock_extract(question_type, answer)
@@ -360,13 +360,13 @@ def _mock_draft(facts: list[dict]) -> dict:
 
     faq_lines = []
     if first("care"):
-        faq_lines.append("Q: Is this machine washable? A: " + first("care") + ".")
+        faq_lines.append("Q: Is this machine washable? A: " + first("care").rstrip(".") + ".")
     if first("photo"):
-        faq_lines.append("Q: Is the photo the exact item? A: " + first("photo") + ".")
+        faq_lines.append("Q: Is the photo the exact item? A: " + first("photo").rstrip(".") + ".")
     if first("process"):
-        faq_lines.append("Q: Why does delivery take longer? A: " + first("process") + ".")
+        faq_lines.append("Q: Why does delivery take longer? A: " + first("process").rstrip(".") + ".")
     if first("variation"):
-        faq_lines.append("Q: Will mine look exactly like the photo? A: " + first("variation") + ".")
+        faq_lines.append("Q: Will mine look exactly like the photo? A: " + first("variation").rstrip(".") + ".")
     buyer_faq = "\n".join(faq_lines) or "Q: Any questions? A: Please ask the maker."
 
     return {
@@ -383,50 +383,29 @@ def _mock_draft(facts: list[dict]) -> dict:
 
 
 def _mock_audit(draft: dict, facts: list[dict]) -> list[dict]:
-    facts_by_type: dict[str, list[str]] = {}
-    for fact in facts:
-        facts_by_type.setdefault(fact["type"], []).append(fact["text"])
-
     claims = []
     for field in LISTING_FIELDS:
-        value = draft.get(field, "")
-        if not value:
-            continue
-        for sentence in _split_sentences(value):
+        for sentence in _split_sentences(draft.get(field) or ""):
             ctype = _classify(sentence)
-            supported = _has_support(ctype, sentence, facts_by_type)
+            supported = ctype == "neutral" or (
+                _resembles_a_fact(sentence, facts) and not grounding.problem(sentence, facts)
+            )
             claims.append(
                 {
                     "field": field,
                     "claim": sentence,
                     "type": ctype,
                     "status": "supported" if supported else "unsupported",
-                    "evidence": facts_by_type.get(ctype, [""])[0] if supported else "",
+                    "evidence": "",
                     "replacement": "",
                 }
             )
     return claims
 
 
-def _has_support(ctype: str, sentence: str, facts_by_type: dict[str, list[str]]) -> bool:
-    if ctype == "neutral":
-        return True
-    candidates = facts_by_type.get(ctype, [])
-    if not candidates:
-        if ctype in ("general",):
-            all_facts = [t for values in facts_by_type.values() for t in values]
-            candidates = all_facts
-        else:
-            return False
-    sentence_tokens = _tokens(sentence)
-    for candidate in candidates:
-        candidate_tokens = _tokens(candidate)
-        if not candidate_tokens:
-            continue
-        overlap = len(sentence_tokens & candidate_tokens) / max(len(candidate_tokens), 1)
-        if overlap >= 0.3:
-            return True
-    return False
+def _resembles_a_fact(sentence: str, facts: list[dict]) -> bool:
+    words = _tokens(sentence)
+    return any(len(words & _tokens(f["text"])) >= 0.3 * len(_tokens(f["text"])) for f in facts)
 
 
 def parse_price(text: str) -> Optional[int]:
@@ -434,7 +413,9 @@ def parse_price(text: str) -> Optional[int]:
     return int(digits) if digits else None
 
 
-_KB_CARE = {"wash", "washing", "washable", "dry", "clean", "cleanable", "launder"}
+_KB_PRICE = {"price", "cost", "much", "howmuch", "rupees", "rs", "inr", "rate", "charge", "pay", "pricing", "expensive", "cheap", "dollar", "money", "worth", "priced"}
+_KB_COLOUR = {"colour", "color", "shade", "hue", "tone"}
+_KB_CARE = {"wash", "washing", "washable", "dry", "clean", "cleanable", "launder", "care"}
 _KB_PHOTO = {"photo", "photograph", "picture", "exact", "same", "receive"}
 _KB_TIME = {"long", "time", "delivery", "deliver", "ship", "shipping", "weeks", "days", "takes", "wait", "ready"}
 _KB_VARY = {"vary", "varies", "variation", "differ", "difference", "unique", "identical", "same", "consistent"}
@@ -463,25 +444,50 @@ _KB_REQUEST_PHRASES = (
 
 
 def mock_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
-    ql = (question or "").lower()
+    hit = _keyword_kb_answer(question, facts, qa_history)
+    if hit:
+        return hit
+    # fuzzy: answer only on strong overlap (>=0.7) to avoid mis-matches
     qt = _tokens(question)
+    best = None
+    best_score = 0.0
+    for fact in facts:
+        ftokens = _tokens(fact["text"])
+        if not ftokens:
+            continue
+        score = len(ftokens & qt) / max(len(ftokens), 1)
+        if score > best_score:
+            best_score = score
+            best = fact["text"]
+    if best and best_score >= 0.7:
+        return best
+    return None
+
+
+def _keyword_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
+    """Deterministic high-confidence match (used first so common questions never misfire)."""
+    qt = _tokens(question)
+    # 1. a previously answered, genuinely similar question wins (learned knowledge)
     for item in reversed(qa_history):
         if item.get("status") == "answered" and item.get("answer"):
             base = _tokens(item.get("question", ""))
-            if base and len(base & qt) / max(len(base), 1) >= 0.5:
+            if base and len(base & qt) / max(len(base), 1) >= 0.6:
                 return item["answer"]
-    if any(phrase in ql for phrase in _KB_REQUEST_PHRASES):
+    # 2. customisation-style requests with no learned answer must reach the seller
+    if any(phrase in (question or "").lower() for phrase in _KB_REQUEST_PHRASES):
         return None
-    by: dict[str, list[str]] = {}
+    by = {}
     for fact in facts:
         by.setdefault(fact["type"], []).append(fact["text"])
 
-    def first(ftype: str) -> Optional[str]:
+    def first(ftype):
         values = by.get(ftype)
         return values[0] if values else None
 
     checks = [
+        (_KB_PRICE, "price"),
         (_KB_CARE, "care"),
+        (_KB_COLOUR, "colour"),
         (_KB_DELIVERY, "delivery"),
         (_KB_MAKING, "making_time"),
         (_KB_PHOTO, "photo"),
@@ -497,23 +503,28 @@ def mock_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> 
 
 
 def kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
+    # 1. deterministic match (learned answers + common buyer questions)
+    kw = _keyword_kb_answer(question, facts, qa_history)
+    if kw:
+        return kw
+    # 2. customisation-style requests reach the seller rather than being guessed by the LLM
+    if any(phrase in (question or "").lower() for phrase in _KB_REQUEST_PHRASES):
+        return None
     client = _client()
     if client is None:
         return mock_kb_answer(question, facts, qa_history)
     try:
-        prior = (
-            "\n".join(f"Q: {i['question']}\nA: {i['answer']}" for i in qa_history if i.get("answer"))
-            or "(none)"
-        )
+        prior = "\n".join(f"Q: {i['question']}\nA: {i['answer']}" for i in qa_history if i.get("answer")) or "(none)"
         payload = chat_json(
             prompts.KB_SYSTEM,
             f"Confirmed facts:\n{_facts_block(facts)}\n\nPreviously answered:\n{prior}\n\n"
             f"Buyer question: {question}\n\nAnswer.",
         )
         answer = str(payload.get("answer", "")).strip()
-        if payload.get("answerable") and answer:
+        known = facts + [{"type": "general", "text": i["answer"]} for i in qa_history if i.get("answer")]
+        if payload.get("answerable") and answer and not grounding.problem(answer, known):
             return answer
-        return None
+        return None  # the maker is asked instead
     except Exception:
         return mock_kb_answer(question, facts, qa_history)
 

@@ -70,7 +70,6 @@ QUESTIONS = [
 REQUIRED_KEYS = [q["key"] for q in QUESTIONS if q.get("required")]
 OPTIONAL_KEYS = [q["key"] for q in QUESTIONS if not q.get("required")]
 
-START_WORDS = {"new", "listing", "start", "begin", "hi", "hello", "hey", "product", "create"}
 CONFIRM_WORDS = {"yes", "y", "yeah", "yep", "confirm", "confirmed", "correct", "right", "ok", "okay", "sure"}
 DENY_WORDS = {"no", "n", "nope", "wrong", "incorrect", "edit", "change"}
 PUBLISH_WORDS = {"publish", "done", "finish", "share", "ready"}
@@ -89,17 +88,8 @@ RETRY_PHRASES = {
 NEW_LISTING_PHRASES = {"new listing", "start over", "restart", "start a new listing", "new piece", "another listing"}
 
 
-def first_question_index() -> int:
-    return 0
-
-
 def normalize(text: str) -> str:
     return (text or "").strip().lower()
-
-
-def is_start(text: str) -> bool:
-    words = set(normalize(text).replace("'", " ").split())
-    return bool(words & START_WORDS)
 
 
 def is_confirm(text: str) -> bool:
@@ -108,14 +98,6 @@ def is_confirm(text: str) -> bool:
         return True
     words = set(norm.replace("'", " ").split())
     return bool(words & CONFIRM_WORDS) and not bool(words & DENY_WORDS)
-
-
-def is_deny(text: str) -> bool:
-    norm = normalize(text)
-    if norm in DENY_WORDS:
-        return True
-    words = set(norm.replace("'", " ").split())
-    return bool(words & DENY_WORDS)
 
 
 def is_publish(text: str) -> bool:

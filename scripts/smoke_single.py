@@ -1,4 +1,4 @@
-"""End-to-end smoke test for the single-file app (app.py).
+"""End-to-end smoke test for the app that `python app.py` starts.
 
 Run: python -m scripts.smoke_single
 
@@ -11,6 +11,7 @@ import sys
 from fastapi.testclient import TestClient
 
 import app as single
+from backend import interview
 
 client = TestClient(single.app)
 FAILURES = []
@@ -35,15 +36,15 @@ def main():
     check("health endpoint", health.get("ok") is True)
     check("shop page", client.get("/shop").status_code == 200)
 
-    check("required questions defined", len(single.REQUIRED_KEYS) >= 4, str(single.REQUIRED_KEYS))
-    check("delivery is compulsory", "delivery" in single.REQUIRED_KEYS)
-    check("making_time is compulsory", "making_time" in single.REQUIRED_KEYS)
+    check("required questions defined", len(interview.REQUIRED_KEYS) >= 4, str(interview.REQUIRED_KEYS))
+    check("delivery is compulsory", "delivery" in interview.REQUIRED_KEYS)
+    check("making_time is compulsory", "making_time" in interview.REQUIRED_KEYS)
 
     first = chat("hi")
     sid = first["session_id"]
     check("interview starts", first["stage"] == "interview")
 
-    answers = [q["quick_replies"][0] for q in single.QUESTIONS]
+    answers = [q["quick_replies"][0] for q in interview.QUESTIONS]
     reply = None
     for answer in answers:
         chat(answer, sid)
@@ -66,7 +67,10 @@ def main():
     check("care field not invented", "machine washable" not in (safe.get("care") or "").lower(), safe.get("care"))
     check("cultural not invented", "prosperity" not in (safe.get("cultural_note") or "").lower(), safe.get("cultural_note"))
 
-    listing = client.get(f"/api/listing/{sid}").json()
+    published = chat("Publish", sid)
+    pid = published["product_id"]
+    maker = {"X-Session-Id": sid}
+    listing = client.get(f"/api/listing/{pid}").json()
     check("price captured", listing["price"] == 1200, str(listing.get("price")))
     check("photo stored", bool(listing.get("photo_url")))
     facts = {f["type"] for f in listing["facts"]}
@@ -74,11 +78,10 @@ def main():
     check("making_time fact stored", "making_time" in facts, str(facts))
     check("colour fact stored", "colour" in facts, str(facts))
 
-    published = chat("Publish", sid)
     check("publish works", (published.get("listing") or {}).get("published") is True)
 
     catalog = client.get("/api/catalog").json()
-    product = next((p for p in catalog["products"] if p["id"] == sid), None)
+    product = next((p for p in catalog["products"] if p["id"] == pid), None)
     check("catalog has product", product is not None)
     check("catalog shows price", product and product["price"] == 1200)
     check("catalog shows colour", product and product.get("colour"), str(product.get("colour")) if product else "")
@@ -93,32 +96,33 @@ def main():
     check("publish blocked without photo", blocked["stage"] == "photo", blocked.get("stage"))
 
     sample = client.post("/api/sample", json={}).json()
-    sample_listing = client.get(f"/api/listing/{sample['session_id']}").json()
+    chat("Publish", sample["session_id"])
+    sample_listing = client.get(f"/api/listing/{sample['product_id']}").json()
     check("sample carries price", sample_listing.get("price") == 1200, str(sample_listing.get("price")))
 
     # knowledge-base answered instantly
-    a1 = client.post("/api/buyer/ask", json={"product_id": sid, "buyer_id": "b1", "question": "Is it machine washable?"}).json()
+    a1 = client.post("/api/buyer/ask", json={"product_id": pid, "buyer_id": "b1", "question": "Is it machine washable?"}).json()
     check("care question answered", a1["status"] == "answered", str(a1))
-    a2 = client.post("/api/buyer/ask", json={"product_id": sid, "buyer_id": "b1", "question": "When will my order arrive?"}).json()
+    a2 = client.post("/api/buyer/ask", json={"product_id": pid, "buyer_id": "b1", "question": "When will my order arrive?"}).json()
     check("delivery question answered", a2["status"] == "answered", str(a2))
-    a3 = client.post("/api/buyer/ask", json={"product_id": sid, "buyer_id": "b1", "question": "How long does it take to make?"}).json()
+    a3 = client.post("/api/buyer/ask", json={"product_id": pid, "buyer_id": "b1", "question": "How long does it take to make?"}).json()
     check("making-time question answered", a3["status"] == "answered", str(a3))
 
     # unknown -> escalate to seller
-    a4 = client.post("/api/buyer/ask", json={"product_id": sid, "buyer_id": "b1", "question": "Can you make it in bright pink?"}).json()
+    a4 = client.post("/api/buyer/ask", json={"product_id": pid, "buyer_id": "b1", "question": "Can you make it in bright pink?"}).json()
     check("unknown question escalated", a4["status"] == "pending", str(a4))
-    seller_q = client.get(f"/api/seller/questions?session_id={sid}").json()
+    seller_q = client.get(f"/api/seller/questions", headers=maker).json()
     check("seller has pending question", len(seller_q["questions"]) >= 1)
 
     answered = client.post("/api/seller/answer", json={"session_id": sid, "answer": "Yes, pink is possible and takes one extra week."}).json()
     check("seller answer accepted", answered.get("ok") is True)
-    thread = client.get(f"/api/buyer/thread/{sid}").json()
+    thread = client.get(f"/api/buyer/thread/{pid}").json()
     check("buyer sees answer", any(x["status"] == "answered" and "pink" in x["answer"].lower() for x in thread["qa"]))
 
     # order -> seller notification + seller order list
-    order = client.post("/api/buyer/order", json={"product_id": sid, "buyer_id": "b1", "name": "Asha", "contact": "+910000000000", "quantity": 2}).json()
+    order = client.post("/api/buyer/order", json={"product_id": pid, "buyer_id": "b1", "name": "Asha", "contact": "+910000000000", "quantity": 2}).json()
     check("order placed", bool(order.get("order_id")), str(order))
-    orders = client.get(f"/api/orders?session_id={sid}").json()
+    orders = client.get(f"/api/orders", headers=maker).json()
     check("seller sees order", any(o["id"] == order["order_id"] for o in orders["orders"]))
 
     # reset / bad input / twilio
