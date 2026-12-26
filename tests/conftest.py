@@ -1,6 +1,9 @@
 import os
 
 os.environ["USE_MOCK_LLM"] = "true"  # before backend.config is imported: tests never call a model
+os.environ["DATABASE_PATH"] = ":memory:"
+os.environ["RATE_LIMIT_PER_MINUTE"] = os.environ["RATE_LIMIT_TOTAL_PER_MINUTE"] = "0"
+os.environ["DEMO_DATA"] = "false"
 for name in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PUBLIC_BASE_URL"):
     os.environ[name] = ""
 

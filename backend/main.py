@@ -10,9 +10,12 @@ from urllib.parse import quote
 from fastapi import FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import agent, buyer, interview, openai_client, transport
 from .config import settings
+from .demo_data import add_demo_products
+from .limits import RateLimiter
 from .sessions import store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +27,38 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 app = FastAPI(title="Craft Connect")
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
+limiter = RateLimiter()
+
+if settings.demo_data:
+    add_demo_products()
+
+
+@app.middleware("http")
+async def limit_requests(request: Request, call_next):
+    # Only writes cost anything: they may call a model, message a maker or store a file.
+    # Requests signed by Twilio come from one address, and Twilio has its own limits.
+    signed = settings.twilio_enabled and request.url.path == "/webhook/twilio"
+    if request.method == "POST" and not signed:
+        visitor = request.client.host if request.client else "unknown"
+        if not limiter.allow(visitor, settings.rate_limit_per_minute, settings.rate_limit_total_per_minute):
+            body = {"error": "too many requests", "messages": ["Too many messages. Please wait a minute and try again."]}
+            return JSONResponse(body, status_code=429, headers={"Retry-After": "60"})
+    return await call_next(request)
+
+
+async def _run(session, work, *args):
+    """Do one maker's work off the event loop, in order, and save the result.
+
+    Model calls take seconds. On the event loop, one of them would stop the site for everybody.
+    """
+
+    def locked():
+        with session.lock:
+            result = work(session, *args)
+            store.save(session)
+            return result
+
+    return await run_in_threadpool(locked)
 
 
 def _absolute(request: Request, path: str) -> str:
@@ -38,7 +73,7 @@ def _respond(request: Request, session, reply: dict) -> dict:
     listing = reply["listing"]
     return {
         "session_id": session.id,
-        "product_id": session.product_id,
+        "product_id": session.listing.product_id,
         "messages": reply["messages"],
         "quick_replies": reply["quick_replies"],
         "listing": listing,
@@ -62,12 +97,17 @@ async def _json(request: Request) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _media_url(session) -> str | None:
-    return f"/media/{quote(session.product_id)}" if session.photo else None
-
-
-def _session_colour(session) -> str:
-    return next((f["text"] for f in session.ledger.to_facts() if f["type"] == "colour"), "")
+def _summary(listing) -> dict:
+    """What the shop shows about a product before it is opened."""
+    path = quote(listing.product_id)
+    return {
+        "id": listing.product_id,
+        "title": listing.audit["safe"]["title"],
+        "colour": next((f["text"] for f in listing.ledger.to_facts() if f["type"] == "colour"), ""),
+        "price": listing.price,
+        "photo_url": f"/media/{path}" if listing.photo else None,
+        "path": f"/shop/{path}",
+    }
 
 
 # ---- Pages ----
@@ -114,13 +154,13 @@ async def chat(request: Request):
     if not isinstance(payload, dict):
         return JSONResponse({"error": "invalid payload"}, status_code=400)
     session = store.get(payload.get("session_id"))
-    return _respond(request, session, agent.handle_message(session, payload.get("message", "")))
+    return _respond(request, session, await _run(session, agent.handle_message, str(payload.get("message") or "")))
 
 
 @app.post("/api/sample")
 async def sample(request: Request):
     session = store.get((await _json(request)).get("session_id"))
-    return _respond(request, session, agent.load_sample(session))
+    return _respond(request, session, await _run(session, agent.load_sample))
 
 
 @app.post("/api/reset")
@@ -135,7 +175,7 @@ async def voice(request: Request, session_id: str = Form(""), audio: UploadFile 
     data = await audio.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         return _refuse(session, 413, "too large", "That voice note is too long. Please send one under 10 MB.")
-    text = openai_client.transcribe(data, audio.filename or "audio.webm")
+    text = await run_in_threadpool(openai_client.transcribe, data, audio.filename or "audio.webm")
     if not text:
         reply = {
             "messages": [
@@ -147,7 +187,8 @@ async def voice(request: Request, session_id: str = Form(""), audio: UploadFile 
             "stage": session.stage,
         }
         return {**_respond(request, session, reply), "transcript": ""}
-    return {**_respond(request, session, agent.handle_message(session, text)), "transcript": text}
+    reply = await _run(session, agent.handle_message, text)
+    return {**_respond(request, session, reply), "transcript": text}
 
 
 @app.post("/api/photo")
@@ -158,22 +199,22 @@ async def photo(request: Request, session_id: str = Form(""), image: UploadFile 
     data = await image.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         return _refuse(session, 413, "too large", "That photo is too large. Please send one under 10 MB.")
-    session.photo = {"bytes": data, "content_type": image.content_type}
-    return _respond(request, session, agent.handle_photo(session))
+    return _respond(request, session, await _run(session, agent.handle_photo, data, image.content_type))
 
 
 @app.get("/api/seller/questions")
 def seller_questions(x_session_id: str = Header("")):
     session = store.find(x_session_id)
     pending = buyer.pending_questions(session) if session else []
-    return {"questions": [{"question_id": q["id"], "question": q["question"]} for q in pending]}
+    return {"questions": [{"question_id": q["id"], "question": q["question"], "title": item.audit["safe"]["title"]} for item, q in pending]}
 
 
 @app.post("/api/seller/answer")
 async def seller_answer(request: Request):
     payload = await _json(request)
     session = store.find(payload.get("session_id"))
-    entry = buyer.answer_oldest_question(session, payload.get("answer", "")) if session else None
+    answer = str(payload.get("answer") or "")
+    entry = await _run(session, buyer.answer_oldest_question, answer) if session else None
     if not entry:
         return JSONResponse({"error": "no pending question"}, status_code=404)
     return {"ok": True, "question": entry["question"], "answer": entry["answer"]}
@@ -190,49 +231,37 @@ def orders(x_session_id: str = Header("")):
 
 @app.get("/api/listing/{product_id}")
 def listing(product_id: str):
-    session = store.product(product_id)
-    if not session:
+    found = store.product(product_id)
+    if not found:
         return JSONResponse({"error": "not ready"}, status_code=404)
+    item = found[1]
     return {
-        "product_id": session.product_id,
-        "safe": session.audit["safe"],
-        "removed": session.audit["removed"],
-        "claims": session.audit["claims"],
-        "facts": session.ledger.all(),
-        "published": session.published,
-        "photo_url": _media_url(session),
-        "price": session.price,
+        **_summary(item),
+        "product_id": item.product_id,
+        "safe": item.audit["safe"],
+        "removed": item.audit["removed"],
+        "claims": item.audit["claims"],
+        "facts": item.ledger.all(),
+        "published": item.published,
     }
 
 
 @app.get("/api/catalog")
 def catalog():
-    return {
-        "products": [
-            {
-                "id": session.product_id,
-                "title": session.audit["safe"]["title"],
-                "colour": _session_colour(session),
-                "price": session.price,
-                "photo_url": _media_url(session),
-                "path": f"/shop/{quote(session.product_id)}",
-            }
-            for session in store.all()
-            if session.published and session.audit
-        ]
-    }
+    return {"products": [_summary(item) for _, item in store.products()]}
 
 
 @app.post("/api/buyer/ask")
 async def buyer_ask(request: Request):
     payload = await _json(request)
-    session = store.product(payload.get("product_id"))
-    if not session:
+    found = store.product(payload.get("product_id"))
+    if not found:
         return JSONResponse({"error": "unknown product"}, status_code=404)
-    question = str(payload.get("question") or "").strip()
+    question = str(payload.get("question") or "").strip()[:500]
     if not question:
         return JSONResponse({"error": "empty question"}, status_code=400)
-    entry = buyer.ask_buyer_question(session, question, payload.get("buyer_id"))
+    session, item = found
+    entry = await _run(session, buyer.ask_buyer_question, item, question, payload.get("buyer_id"))
     return {
         "status": entry["status"],
         "answer": entry["answer"],
@@ -243,28 +272,30 @@ async def buyer_ask(request: Request):
 
 @app.get("/api/buyer/thread/{product_id}")
 def buyer_thread(product_id: str):
-    session = store.product(product_id)
+    found = store.product(product_id)
     public = ("id", "question", "answer", "status", "created")
-    return {"qa": [{key: entry[key] for key in public} for entry in session.qa] if session else []}
+    return {"qa": [{key: entry[key] for key in public} for entry in found[1].qa] if found else []}
 
 
 @app.post("/api/buyer/order")
 async def buyer_order(request: Request):
     payload = await _json(request)
-    session = store.product(payload.get("product_id"))
-    if not session:
+    found = store.product(payload.get("product_id"))
+    if not found:
         return JSONResponse({"error": "unknown product"}, status_code=404)
-    return buyer.create_order(session, payload)
+    session, item = found
+    return await _run(session, buyer.create_order, item, payload)
 
 
 @app.get("/media/{product_id}")
 def media(product_id: str):
-    session = store.product(product_id)
-    if not session or not session.photo:
+    found = store.product(product_id)
+    photo = found[1].photo if found else None
+    if not photo:
         return Response(status_code=404)
     return Response(
-        content=session.photo["bytes"],
-        media_type=session.photo["content_type"],
+        content=photo["bytes"],
+        media_type=photo["content_type"],
         headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"},
     )
 
@@ -288,7 +319,7 @@ async def twilio_webhook(request: Request):
 
     session = store.for_phone(transport.normalize_number(form.get("From", "")))
     text = (form.get("Body", "") or "").strip()
-    got_photo = False
+    photo = None
     for index in range(int(form.get("NumMedia", "0") or "0")):
         content_type = form.get(f"MediaContentType{index}", "") or ""
         try:
@@ -296,25 +327,26 @@ async def twilio_webhook(request: Request):
         except Exception:
             continue
         if content_type in PHOTO_TYPES:
-            session.photo = {"bytes": data, "content_type": content_type}
-            got_photo = True
+            photo = (data, content_type)
         elif content_type.startswith("audio") or content_type in ("video/ogg", "application/ogg"):
-            text = openai_client.transcribe(data, "audio.ogg") or text
+            text = await run_in_threadpool(openai_client.transcribe, data, "audio.ogg") or text
+    messages, buyer_path = await _run(session, _whatsapp_turn, text, photo)
+    if buyer_path:
+        messages = [*messages, f"Buyer page: {settings.public_base_url or host_url}{buyer_path}"]
+    return _twiml(messages)
 
-    if got_photo and (session.stage == "photo" or not text):
-        return _twiml(agent.handle_photo(session)["messages"])
 
+def _whatsapp_turn(session, text: str, photo: tuple | None) -> tuple[list[str], str | None]:
+    if photo:
+        reply = agent.handle_photo(session, *photo)
+        if not text or session.stage not in ("idle", "interview"):
+            return reply["messages"], None
     if (
-        session.published
-        and buyer.pending_questions(session)
+        session.listing.published
         and not interview.is_publish(text)
         and not interview.is_new_listing(text)
         and buyer.answer_oldest_question(session, text)
     ):
-        return _twiml(["Thanks - that has been sent to the buyer and added to the knowledge base."])
-
+        return ["Thanks - that has been sent to the buyer and added to the knowledge base."], None
     reply = agent.handle_message(session, text)
-    messages = list(reply["messages"])
-    if reply["buyer_path"]:
-        messages.append(f"Buyer page: {settings.public_base_url or host_url}{reply['buyer_path']}")
-    return _twiml(messages)
+    return reply["messages"], reply["buyer_path"]

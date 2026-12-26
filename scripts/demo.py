@@ -3,10 +3,13 @@
 Run:  python -m scripts.demo
 """
 
+import os
+
+os.environ["DATABASE_PATH"] = ":memory:"
+
 from backend import agent, interview
 from backend.sessions import store
 
-PHOTO = {"bytes": agent.SAMPLE_PHOTO, "content_type": "image/svg+xml"}
 ANSWERS = [q["quick_replies"][0] for q in interview.QUESTIONS]
 
 
@@ -27,10 +30,9 @@ def main():
         show(agent.handle_message(session, answer))
         show(agent.handle_message(session, "Yes"))
 
-    session.photo = PHOTO
-    show(agent.handle_photo(session))
+    show(agent.handle_photo(session, agent.SAMPLE_PHOTO, "image/svg+xml"))
     show(agent.handle_message(session, "publish"))
-    print("Buyer link:", f"/buyer/{session.product_id}")
+    print("Buyer link:", f"/buyer/{session.listing.product_id}")
 
 
 if __name__ == "__main__":

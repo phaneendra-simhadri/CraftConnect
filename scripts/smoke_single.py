@@ -6,9 +6,12 @@ Exercises the maker interview (required + optional questions), the guard, publis
 the buyer knowledge-base Q&A, WhatsApp escalation, seller answers, and orders.
 """
 
+import os
 import sys
 
-from fastapi.testclient import TestClient
+os.environ.update(DATABASE_PATH=":memory:", RATE_LIMIT_PER_MINUTE="0", RATE_LIMIT_TOTAL_PER_MINUTE="0", DEMO_DATA="false")
+
+from fastapi.testclient import TestClient  # noqa: E402
 
 import app as single
 from backend import interview

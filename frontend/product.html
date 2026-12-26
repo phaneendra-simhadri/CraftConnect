@@ -30,7 +30,7 @@
     function esc(v){return String(v||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
     function renderListing(d){
       if(d.error){document.getElementById("detail").innerHTML="<h1>Listing not ready</h1>";return}
-      const s=d.safe||{};let html="<div class='trust-banner'>Every statement below is traced to facts the maker confirmed. Nothing is invented.</div>";
+      const s=d.safe||{};let html="<div class='trust-banner'>Every statement below is checked against facts the maker confirmed.</div>";
       if(d.photo_url)html+="<img src='"+d.photo_url+"' alt='' style='width:100%;border-radius:12px;margin-bottom:14px'/>";
       html+="<h1>"+esc(s.title||"Handmade piece")+"</h1><div class='tagline'>Handmade by the maker</div>";
       if(d.price)html+="<div class='price' style='font-size:20px;margin:6px 0 4px'>\u20b9"+esc(d.price)+"</div>";

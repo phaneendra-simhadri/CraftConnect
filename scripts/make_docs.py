@@ -225,8 +225,8 @@ def build():
             ("Order intake", "Buyer places an order from the product page (price, quantity, contact); the order is stored and the seller is notified on WhatsApp."),
             ("Claim Ledger", "Stores only confirmed facts: {id, type, text, source_turn, confirmed}. The single source of truth."),
             ("Draft module", "Uses an LLM to write a complete, persuasive listing from the confirmed facts."),
-            ("Guard (core)", "Splits the draft into atomic claims, classifies each against the ledger, and repairs or blocks unsafe claims."),
-            ("Session store", "In-memory per-conversation state; Twilio sessions are keyed by phone number."),
+            ("Guard (core)", "A model splits the draft into claims and proposes verdicts; grounding.py then checks each accepted claim against the ledger in code."),
+            ("Session store", "One private session per maker with all their listings, saved in SQLite; WhatsApp makers are recognised by phone number."),
             ("Buyer page", "Read-only listing with a provenance panel showing the confirmed facts used."),
             ("Storefront (/shop)", "Lists every published product; buyers browse and open a product."),
             ("Buyer Q&A", "Buyer types a question; it is answered from the knowledge base or escalated to the seller."),
@@ -356,7 +356,8 @@ def build():
     h2(doc, "6.4 Session")
     code(
         doc,
-        "{ id, ledger, stage, q_index, pending_facts, audit, published, photo, created }",
+        "session: { id, phone, stage, q_index, pending_facts, orders, listings }\n"
+        "listing: { product_id, ledger, audit, published, price, photo, qa }",
     )
 
     # 7. Why we chose
@@ -418,12 +419,12 @@ def build():
             "There is one implementation. app.py only launches it, so a fix is made once.",
         ],
     )
-    h2(doc, "7.7 In-memory sessions (trade-off)")
+    h2(doc, "7.7 SQLite storage (trade-off)")
     bullets(
         doc,
         [
-            "Why: fast to build, no database setup, perfect for a demo; sessions are keyed by phone number so multiple testers do not collide.",
-            "Trade-off: sessions are lost on restart. A database (for example SQLite/Postgres) is the first production upgrade.",
+            "Why: part of Python, no setup and no cost, and listings, orders and photos survive a restart.",
+            "Trade-off: one server process. Running several would need a shared database such as Postgres.",
         ],
     )
     h2(doc, "7.8 Shareable buyer link instead of a WhatsApp buyer flow")
@@ -508,8 +509,8 @@ def build():
             ("POST /api/chat", "Simulator chat turn {session_id, message}."),
             ("POST /api/voice", "Upload a voice note; transcribes and continues the flow."),
             ("POST /api/photo", "Upload a product photo; stored and shown on the buyer page."),
-            ("POST /api/reset", "Clear a session."),
-            ("GET /api/listing/{id}", "Full listing: safe fields, draft, removed claims, provenance facts, photo URL."),
+            ("POST /api/reset", "Delete a maker's session and everything in it."),
+            ("GET /api/listing/{id}", "A published listing: safe fields, removed claims, provenance facts, photo URL."),
             ("GET /media/{id}", "Serves the stored product photo."),
             ("POST /webhook/twilio", "Twilio inbound webhook; returns TwiML replies."),
         ],
@@ -522,9 +523,10 @@ def build():
         [
             "Secrets live only in .env, which is gitignored; credentials were never committed.",
             "Twilio credentials are used read-only to download incoming media.",
-            "Product photos are held in memory and served only through the listing media route.",
-            "No buyer-facing claim is published without a matching confirmed fact.",
-            "Future hardening: validate the Twilio X-Twilio-Signature header, add authentication to maker/admin routes, and encrypt media at rest.",
+            "Uploads must be photos under 10 MB and are served so that a browser cannot run them.",
+            "A maker's session id is private. Buyers see a separate product id that cannot read orders, answer questions or delete a listing.",
+            "The webhook checks Twilio's signature, and every visitor is rate limited.",
+            "Future hardening: maker accounts, and encryption of saved orders.",
         ],
     )
 
@@ -533,7 +535,7 @@ def build():
     bullets(
         doc,
         [
-            "Offline smoke test (scripts/smoke_test.py and the single-file equivalent) covers interview, guard blocking, publish, buyer page, restart, retry, non-answer handling, voice, reset, invalid input, and the Twilio webhook - 28 checks, all passing.",
+            "Automated tests (tests/) cover the guard, privacy, saved data and limits. Offline smoke tests (scripts/) cover interview, guard blocking, publish, buyer page, restart, retry, non-answer handling, voice, reset, invalid input, and the Twilio webhook. GitHub Actions runs all of them on every push.",
             "Buyer-loop test: publish -> catalog -> storefront -> buyer asks an answerable question (instant) and an unanswerable one (escalated) -> seller answers -> buyer sees it -> the learned fact answers a similar question instantly.",
             "Command-line demo (scripts/demo.py) prints a full interview and the blocked claims.",
             "Verified live: public health ok, public webhook returns valid TwiML.",
@@ -610,7 +612,6 @@ def build():
             "Development: $0 in software (open-source stack); the cost is build time (an overnight hackathon).",
             "Optional domain: ~$10-15 per year.",
             "Some WhatsApp BSPs charge a one-time sender registration fee (roughly $0-50); Twilio's sandbox/trial is free.",
-            "Rotate the Twilio credentials that were shared in chat before production use.",
         ],
     )
 
@@ -620,12 +621,12 @@ def build():
         doc,
         ["Limitation", "Future work"],
         [
-            ("In-memory sessions", "Persist sessions and the ledger in SQLite/Postgres."),
-            ("Offline mock uses keyword heuristics", "Always run with a real model; add evaluation harness for the guard."),
+            ("One server process", "Move from SQLite to Postgres."),
+            ("Offline mock uses keyword heuristics", "Run with a real model and measure the guard on its drafts."),
             ("Trial limitations (verified numbers, ephemeral tunnel URL)", "Upgrade to a registered WhatsApp sender and a stable deployed URL."),
             ("English-first", "Extend voice + generation to the maker's native language."),
             ("Single product photo", "Support multiple photos and per-piece galleries."),
-            ("No webhook signature validation", "Add X-Twilio-Signature verification and admin auth."),
+            ("No maker accounts", "Add sign-in, so a maker can continue on another device."),
             ("No analytics", "Track buyer questions and blocked-claim trends to improve listings."),
         ],
     )

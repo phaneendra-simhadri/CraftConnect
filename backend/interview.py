@@ -100,6 +100,10 @@ def is_confirm(text: str) -> bool:
     return bool(words & CONFIRM_WORDS) and not bool(words & DENY_WORDS)
 
 
+def is_greeting(text: str) -> bool:
+    return normalize(text).strip(".! ") in {"hi", "hello", "hey", "namaste"}
+
+
 def is_publish(text: str) -> bool:
     words = set(normalize(text).replace("'", " ").split())
     return bool(words & PUBLISH_WORDS)

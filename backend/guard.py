@@ -99,8 +99,10 @@ def reassemble(draft: dict, claims: list[dict], ledger_facts: list[dict]) -> dic
     return safe
 
 
-def audit(draft: dict, ledger_facts: list[dict]) -> dict:
-    claims = enforce(openai_client.audit_listing(draft, ledger_facts), ledger_facts)
+def audit(draft: dict, ledger_facts: list[dict], claims: list[dict] | None = None) -> dict:
+    if claims is None:
+        claims = openai_client.audit_listing(draft, ledger_facts)
+    claims = enforce(claims, ledger_facts)
     safe = reassemble(draft, claims, ledger_facts)
     safe["care"] = safe["care"] or CARE_FALLBACK
     safe["cultural_note"] = safe["cultural_note"] or CULTURAL_FALLBACK

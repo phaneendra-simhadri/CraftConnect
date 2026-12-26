@@ -1,0 +1,13 @@
+# Free demo on Render: New > Blueprint, then choose this repository.
+# The free plan has no disk, so saved data is lost on restart and the demo products come back.
+services:
+  - type: web
+    name: craftconnect
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DEMO_DATA
+        value: "true"
+      - key: USE_MOCK_LLM
+        value: "true"

@@ -88,18 +88,6 @@ def test_uploads_must_be_photos(client, maker):
     assert served.headers["x-content-type-options"] == "nosniff"
 
 
-def test_a_new_listing_does_not_inherit_the_old_one(client, maker):
-    order(client, maker)
-    ask(client, maker)
-    body = {"session_id": maker["session_id"], "message": "Start a new listing"}
-    fresh = client.post("/api/chat", json=body).json()
-    assert fresh["product_id"] != maker["product_id"]
-    assert client.get(f"/api/listing/{maker['product_id']}").status_code == 404
-    assert store.find(maker["session_id"]).qa == []
-    headers = {"X-Session-Id": maker["session_id"]}
-    assert len(client.get("/api/orders", headers=headers).json()["orders"]) == 1
-
-
 @pytest.fixture
 def twilio(monkeypatch):
     monkeypatch.setattr(settings, "twilio_account_sid", "AC-test")

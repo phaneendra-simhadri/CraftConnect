@@ -25,6 +25,11 @@ class Settings:
     twilio_auth_token: str = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     twilio_whatsapp_from: str = os.getenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
     public_base_url: str = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    database_path: str = os.getenv("DATABASE_PATH", "").strip() or "data/craftconnect.db"
+    # Per visitor and for everybody together, so nobody can use up the AI quota. 0 turns it off.
+    rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE") or 60)
+    rate_limit_total_per_minute: int = int(os.getenv("RATE_LIMIT_TOTAL_PER_MINUTE") or 600)
+    demo_data: bool = _bool(os.getenv("DEMO_DATA"), False)
     use_mock_llm: bool = _bool(os.getenv("USE_MOCK_LLM"), False)
 
     @property

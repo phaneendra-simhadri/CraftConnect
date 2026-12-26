@@ -165,7 +165,7 @@ async function pollSeller() {
       seenQ[q.question_id] = 1;
       pendingQ.push(q);
       addBubble(
-        "Buyer question: " +
+        "Buyer question about '" + q.title + "': " +
           q.question +
           "\n\n(Reply here - your answer goes to the buyer and into the knowledge base.)",
         false
@@ -240,17 +240,11 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
-resetBtn.onclick = async () => {
-  await fetch("/api/reset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId }),
-  });
-  localStorage.removeItem("stl_session");
-  sessionId = null;
+resetBtn.onclick = () => {
+  if (busy) return;
   chat.innerHTML = "";
   setQuick([]);
-  send("hi");
+  send("Start a new listing");
 };
 
 sampleBtn.onclick = async () => {

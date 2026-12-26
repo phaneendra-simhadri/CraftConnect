@@ -22,3 +22,18 @@ jobs:
       - run: python -m scripts.smoke_single
       - run: python -m scripts.demo
       - run: python -m evals.run
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t craftconnect .
+      - run: docker run -d --name app -p 8000:8000 -e DEMO_DATA=true -v shop:/app/data craftconnect
+      - name: The demo shop is filled and survives a restart
+        run: |
+          shop() { curl -fsS --retry 30 --retry-delay 1 --retry-all-errors localhost:8000/api/catalog; }
+          shop | grep -q "Terracotta water pot"
+          before=$(shop)
+          docker kill app && docker start app
+          test "$(shop)" = "$before"
+      - if: failure()
+        run: docker logs app

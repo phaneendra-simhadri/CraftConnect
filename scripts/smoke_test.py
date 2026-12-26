@@ -1,8 +1,11 @@
 """End-to-end smoke test using FastAPI's TestClient. Run: python -m scripts.smoke_test"""
 
+import os
 import sys
 
-from fastapi.testclient import TestClient
+os.environ.update(DATABASE_PATH=":memory:", RATE_LIMIT_PER_MINUTE="0", RATE_LIMIT_TOTAL_PER_MINUTE="0", DEMO_DATA="false")
+
+from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import interview
 from backend.main import app

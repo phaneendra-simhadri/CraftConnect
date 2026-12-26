@@ -24,12 +24,17 @@ SAMPLE_FACTS = [
 ]
 
 
-SAMPLE_PHOTO = (
-    b"<svg xmlns='http://www.w3.org/2000/svg' width='600' height='450'>"
-    b"<rect width='600' height='450' fill='#284b8c'/>"
-    b"<text x='300' y='235' font-family='sans-serif' font-size='34' fill='#fff' "
-    b"text-anchor='middle'>Indigo Shawl</text></svg>"
-)
+
+def placeholder_photo(name: str, colour: str) -> bytes:
+    return (
+        "<svg xmlns='http://www.w3.org/2000/svg' width='600' height='450'>"
+        f"<rect width='600' height='450' fill='{colour}'/>"
+        "<text x='300' y='235' font-family='sans-serif' font-size='34' fill='#fff' "
+        f"text-anchor='middle'>{name}</text></svg>"
+    ).encode()
+
+
+SAMPLE_PHOTO = placeholder_photo("Indigo Shawl", "#284b8c")
 
 
 def _reply(messages, quick_replies=None, listing=None, stage=None, buyer_path=None):
@@ -75,10 +80,10 @@ def _extract(session: Session, text: str):
 
 def _commit_pending(session: Session):
     if session.pending_facts:
-        session.ledger.add_many(session.pending_facts, source_turn=session.q_index)
+        session.listing.ledger.add_many(session.pending_facts, source_turn=session.q_index)
         for fact in session.pending_facts:
             if fact.get("type") == "price":
-                session.price = openai_client.parse_price(fact.get("text", ""))
+                session.listing.price = openai_client.parse_price(fact.get("text", ""))
     session.pending_facts = []
 
 
@@ -90,7 +95,7 @@ def _ask_photo(session: Session, message: str):
 def _advance(session: Session):
     session.q_index += 1
     if session.q_index >= len(interview.QUESTIONS):
-        if not session.photo:
+        if not session.listing.photo:
             return _ask_photo(
                 session,
                 "Last step: send me a *photo* of this exact piece so I can put it on your shop page "
@@ -101,20 +106,20 @@ def _advance(session: Session):
 
 
 def _run_audit(session: Session):
-    facts = session.ledger.to_facts()
+    facts = session.listing.ledger.to_facts()
     draft = draft_module.generate_listing(facts)
-    session.audit = guard.audit(draft, facts)
-    return session.audit
+    session.listing.audit = guard.audit(draft, facts)
+    return session.listing.audit
 
 
 def _listing_payload(session: Session):
-    audit = session.audit
+    audit = session.listing.audit
     return {
         "safe": audit["safe"],
         "removed": audit["removed"],
         "claims": audit["claims"],
-        "published": session.published,
-        "buyer_path": f"/buyer/{quote(session.product_id)}",
+        "published": session.listing.published,
+        "buyer_path": f"/buyer/{quote(session.listing.product_id)}",
     }
 
 
@@ -172,6 +177,20 @@ def start(session: Session):
     )
 
 
+def resume(session: Session):
+    """Say where the conversation stands, without changing anything."""
+    if session.stage == "interview":
+        return _ask_question(session)
+    if session.stage == "confirm" and session.pending_facts:
+        return _ask_confirm(session)
+    if session.stage == "photo":
+        return _ask_photo(session, "Welcome back. Please send a *photo* of this piece to finish your listing.")
+    listing = _listing_payload(session)
+    if listing["published"]:
+        return _reply("Welcome back. This listing is in the shop.", ["Start a new listing"], listing, session.stage)
+    return _reply("Welcome back. Here is your listing.", ["Publish", "Fix something"], listing, session.stage)
+
+
 def _handle_english(session: Session, text: str):
     text = (text or "").strip()
     if not text:
@@ -179,6 +198,9 @@ def _handle_english(session: Session, text: str):
 
     if session.stage == "idle":
         return start(session)
+
+    if interview.is_greeting(text):
+        return resume(session)
 
     if interview.is_new_listing(text) and not interview.is_publish(text):
         return start(session)
@@ -223,11 +245,11 @@ def _handle_english(session: Session, text: str):
 
     if session.stage == "review":
         if interview.is_publish(text):
-            if not session.photo:
+            if not session.listing.photo:
                 return _ask_photo(
                     session, "I still need a *photo* of this piece before publishing. Please send it now."
                 )
-            session.published = True
+            session.listing.published = True
             return _reply(
                 [
                     "Published. Share this buyer page - it answers care, the exact piece, "
@@ -236,12 +258,12 @@ def _handle_english(session: Session, text: str):
                 ["Start a new listing"],
                 listing=_listing_payload(session),
                 stage=session.stage,
-                buyer_path=f"/buyer/{quote(session.product_id)}",
+                buyer_path=f"/buyer/{quote(session.listing.product_id)}",
             )
         facts = openai_client.extract_facts("correction", "The maker is correcting the listing.", text)
         if not facts:
             facts = [{"type": "general", "text": text}]
-        session.ledger.add_many(facts)
+        session.listing.ledger.add_many(facts)
         return _listing_reply(session, prefix="Updated with your correction.")
 
     return start(session)
@@ -249,10 +271,10 @@ def _handle_english(session: Session, text: str):
 
 def load_sample(session: Session):
     session.new_listing()
-    session.ledger.add_many(SAMPLE_FACTS)
-    session.photo = {"bytes": SAMPLE_PHOTO, "content_type": "image/svg+xml"}
+    session.listing.ledger.add_many(SAMPLE_FACTS)
+    session.listing.set_photo(SAMPLE_PHOTO, "image/svg+xml")
     session.q_index = len(interview.QUESTIONS)
-    session.price = openai_client.parse_price(
+    session.listing.price = openai_client.parse_price(
         next((f["text"] for f in SAMPLE_FACTS if f["type"] == "price"), "")
     )
     return _listing_reply(
@@ -260,8 +282,8 @@ def load_sample(session: Session):
     )
 
 
-def handle_photo(session: Session):
-    """The maker's photo is already stored on the session."""
+def handle_photo(session: Session, data: bytes, content_type: str):
+    session.listing.set_photo(data, content_type)
     if session.stage == "photo":
         return _listing_reply(session, prefix="Photo received. Here is your listing.")
     message = "Got your photo - I'll show this exact photo on the buyer page."
@@ -271,7 +293,7 @@ def handle_photo(session: Session):
         ]
         session.stage = "confirm"
         return _reply(message + " Is that correct?", ["Yes", "No, let me fix it"], stage=session.stage)
-    listing = _listing_payload(session) if session.audit else None
+    listing = _listing_payload(session) if session.listing.audit else None
     return _reply(message, listing=listing, stage=session.stage)
 
 

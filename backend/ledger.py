@@ -1,7 +1,7 @@
 class Ledger:
-    def __init__(self):
-        self._facts = []
-        self._counter = 0
+    def __init__(self, facts: list[dict] | None = None):
+        self._facts = list(facts or [])
+        self._counter = max((f["id"] for f in self._facts), default=0)
 
     def add(self, fact_type: str, text: str, source_turn: int = 0) -> dict:
         text = (text or "").strip()

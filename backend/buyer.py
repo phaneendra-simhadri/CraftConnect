@@ -10,8 +10,8 @@ import uuid
 from . import openai_client, transport
 
 
-def ask_buyer_question(session, question: str, buyer_id: str | None) -> dict:
-    answer = openai_client.kb_answer(question, session.ledger.to_facts(), session.qa)
+def ask_buyer_question(session, listing, question: str, buyer_id: str | None) -> dict:
+    answer = openai_client.kb_answer(question, listing.ledger.to_facts(), listing.qa)
     entry = {
         "id": uuid.uuid4().hex[:10],
         "question": question.strip(),
@@ -20,18 +20,20 @@ def ask_buyer_question(session, question: str, buyer_id: str | None) -> dict:
         "buyer_id": buyer_id or "guest",
         "created": time.time(),
     }
-    session.qa.append(entry)
+    listing.qa.append(entry)
     if not answer and session.phone:
         transport.send_whatsapp(
             session.phone,
-            f"A buyer asked about '{session.audit['safe']['title']}':\n\"{entry['question']}\"\n\n"
+            f"A buyer asked about '{listing.audit['safe']['title']}':\n\"{entry['question']}\"\n\n"
             "Reply with the answer (text or voice note).",
         )
     return entry
 
 
-def pending_questions(session) -> list[dict]:
-    return [entry for entry in session.qa if entry["status"] == "pending"]
+def pending_questions(session) -> list[tuple]:
+    """(listing, question) pairs the maker still has to answer, oldest first."""
+    pairs = [(item, entry) for item in session.listings for entry in item.qa if entry["status"] == "pending"]
+    return sorted(pairs, key=lambda pair: pair[1]["created"])
 
 
 def answer_oldest_question(session, text: str) -> dict | None:
@@ -39,16 +41,16 @@ def answer_oldest_question(session, text: str) -> dict | None:
     answer = (text or "").strip()
     if not pending or not answer:
         return None
-    entry = pending[0]
+    listing, entry = pending[0]
     answer, _language = openai_client.translate_to_english(answer)
     facts = openai_client.extract_facts("buyer_question", entry["question"], answer)
-    session.ledger.add_many(facts or [{"type": "general", "text": answer}])
+    listing.ledger.add_many(facts or [{"type": "general", "text": answer}])
     entry.update(answer=answer, status="answered", answered=time.time())
     return entry
 
 
-def create_order(session, payload: dict) -> dict:
-    title = session.audit["safe"]["title"]
+def create_order(session, listing, payload: dict) -> dict:
+    title = listing.audit["safe"]["title"]
     try:
         quantity = max(1, int(payload.get("quantity") or 1))
     except (TypeError, ValueError):
@@ -59,13 +61,13 @@ def create_order(session, payload: dict) -> dict:
 
     order = {
         "id": uuid.uuid4().hex[:10],
-        "product_id": session.product_id,
+        "product_id": listing.product_id,
         "title": title,
         "name": text("name") or "A buyer",
         "contact": text("contact"),
         "note": text("note"),
         "quantity": quantity,
-        "price": session.price,
+        "price": listing.price,
         "status": "placed",
         "created": time.time(),
     }
@@ -73,8 +75,8 @@ def create_order(session, payload: dict) -> dict:
     notified = False
     if session.phone:
         lines = [f"New order for '{title}'", f"Quantity: {quantity}"]
-        if session.price:
-            lines.append(f"Price: {session.price}")
+        if listing.price:
+            lines.append(f"Price: {listing.price}")
         lines.append(f"Buyer: {order['name']}")
         if order["contact"]:
             lines.append(f"Contact: {order['contact']}")
