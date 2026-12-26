@@ -220,7 +220,7 @@ def build():
         ["Component", "Responsibility"],
         [
             ("Transport / webhook", "Receives Twilio form posts, downloads media (photo/voice), converts to an internal message, returns TwiML replies."),
-            ("Agent orchestrator", "Owns the conversation state machine: idle -> interview -> confirm -> review -> publish."),
+            ("Agent orchestrator", "Owns the conversation state machine: idle -> interview -> confirm -> review -> publish, with a correct stage for changes to a finished listing."),
             ("Interview module", "Guided questions with quick replies. Compulsory (always asked): identity, material, making time, delivery time, care, photo/exactness, cultural meaning, price. Optional: process, variation."),
             ("Order intake", "Buyer places an order from the product page (price, quantity, contact); the order is stored and the seller is notified on WhatsApp."),
             ("Claim Ledger", "Stores only confirmed facts: {id, type, text, source_turn, confirmed}. The single source of truth."),

@@ -8,7 +8,7 @@ from evals.run import approve_all_then_ground, measure
 
 FACTS = [
     {"type": "identity", "text": "Handwoven wool shawl."},
-    {"type": "material", "text": "Pure wool with natural dyes."},
+    {"type": "material", "text": "Pure wool with natural dyes, nothing synthetic."},
     {"type": "making_time", "text": "One week per piece."},
     {"type": "delivery", "text": "Ships in about two weeks."},
     {"type": "care", "text": "Hand wash only, never machine wash."},
@@ -72,9 +72,37 @@ def test_evidence_is_always_a_real_fact(auditor_says):
     ("Ships in 14 days.", True),               # two weeks
     ("Takes two weeks to weave.", False),      # that is the delivery time
     ("Is it machine washable? Hand wash only.", True),  # a question claims nothing
+    ("Contains synthetic thread.", False),     # "nothing synthetic"
+    ("Nothing synthetic.", True),
 ])
 def test_grounding(text, supported):
     assert (grounding.problem(text, FACTS) == "") is supported
+
+
+@pytest.mark.parametrize("field", ["materials", "care"])
+def test_every_word_counts_in_materials_and_care(auditor_says, field):
+    text = "Wool with moonbeams."  # not a word any list knows
+    auditor_says(claim(field, text))
+    assert text not in guard.audit({}, FACTS)["safe"][field]
+    auditor_says(claim("story", text))
+    assert guard.audit({}, FACTS)["safe"]["story"] == text
+
+
+def test_every_word_counts_in_the_title(auditor_says):
+    auditor_says()
+    assert guard.audit({"title": "Moonbeam Wool Shawl"}, FACTS)["safe"]["title"] == "Handwoven wool shawl"
+
+
+@pytest.mark.parametrize("text, variation, supported", [
+    ("Each piece is unique.", "Shade varies slightly.", True),
+    ("No two are identical.", "Shade varies slightly.", True),
+    ("All pieces are identical.", "Shade varies slightly.", False),
+    ("Each piece is unique.", "Nothing varies.", False),
+    ("Each piece is unique.", None, False),
+])
+def test_unique_follows_from_varying(text, variation, supported):
+    facts = FACTS + ([{"type": "variation", "text": variation}] if variation else [])
+    assert (grounding.problem(text, facts) == "") is supported
 
 
 def test_an_invented_answer_goes_to_the_maker_instead(monkeypatch):

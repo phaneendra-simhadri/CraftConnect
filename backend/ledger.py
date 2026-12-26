@@ -29,6 +29,13 @@ class Ledger:
                 added.append(item)
         return added
 
+    def replace(self, fact_type: str, facts: list[dict], source_turn: int = 0) -> list[dict]:
+        """Put these facts in place of everything known about one topic. Returns the old ones."""
+        old = self.by_type(fact_type)
+        self._facts = [f for f in self._facts if f["type"] != fact_type]
+        self.add_many(facts, source_turn)
+        return old
+
     def all(self) -> list[dict]:
         return list(self._facts)
 

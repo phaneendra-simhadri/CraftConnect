@@ -83,7 +83,7 @@ _PROMISES = _stems(
     "exact identical oneofakind unique sample"
 )
 # Says that something is not so, for the rest of its clause.
-_NEGATORS = {"never", "not", "no", "avoid", "without", "cannot", "non", "away", "free"}
+_NEGATORS = {"never", "not", "no", "nothing", "none", "neither", "nor", "avoid", "without", "cannot", "non", "away", "free"}
 
 _PLAIN = _stems(
     "a an the this that these those it its is are was be been being i we you your yours my our their his "
@@ -93,6 +93,12 @@ _PLAIN = _stems(
     "while because if into over under after before about around made up out own through between both more "
     "most much many such like well"
 ) | _NEGATORS
+
+# "Each piece varies" supports "unique" and "no two are identical", never "all are identical".
+_FOLLOWS_FROM_VARYING = {(stem("unique"), True), (stem("identical"), False)}
+_VARYING = {(s, True) for s in _stems("vary differ difference unique")} | {
+    (s, False) for s in _stems("identical alike same")
+}
 
 _DELIVERY = _stems("ship shipping deliver delivery dispatch arrive arrival courier post")
 _MAKING = _stems("make weave craft create finish produce carve print cast")
@@ -197,10 +203,11 @@ def problem(claim: str, facts: list[dict], strict: bool = False) -> str:
     if extra := {n for n in _names(claim) if stem(n) not in known}:
         return "name not confirmed: " + ", ".join(sorted(extra))
 
+    varies = any(kind == "variation" and _signed_stems(t) & _VARYING for kind, t in texts)
     for word, positive in sorted(_signed_stems(claim)):
         if word in _PROMISES and (word, positive) not in said:
-            if word in ("identical", "unique") and any(kind == "variation" for kind, _ in texts):
-                continue  # follows from "each piece varies"
+            if varies and (word, positive) in _FOLLOWS_FROM_VARYING:
+                continue
             return f"not confirmed: {word}" if word not in known else f"the maker said the opposite: {word}"
         if strict and word not in known and word not in _PLAIN and not word[0].isdigit():
             return f"not confirmed: {word}"

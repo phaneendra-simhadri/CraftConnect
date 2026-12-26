@@ -7,7 +7,17 @@ to the maker, whose reply becomes a confirmed fact, so the next buyer is answere
 import time
 import uuid
 
-from . import openai_client, transport
+from . import grounding, openai_client, transport
+
+
+def refresh_answers(listing, old: list[str], new: str) -> None:
+    """After a correction, no automatic answer may still repeat what the maker took back."""
+    facts = listing.ledger.to_facts()
+    kept = {entry["answer"] for entry in listing.qa if "answered" in entry}  # written by the maker
+    for entry in listing.qa:
+        answer = entry["answer"]
+        if answer and answer not in kept and (answer in old or grounding.problem(answer, facts)):
+            entry["answer"] = new
 
 
 def ask_buyer_question(session, listing, question: str, buyer_id: str | None) -> dict:
@@ -76,7 +86,7 @@ def create_order(session, listing, payload: dict) -> dict:
     if session.phone:
         lines = [f"New order for '{title}'", f"Quantity: {quantity}"]
         if listing.price:
-            lines.append(f"Price: {listing.price}")
+            lines.append(f"Price: {openai_client.format_price(listing.price)}")
         lines.append(f"Buyer: {order['name']}")
         if order["contact"]:
             lines.append(f"Contact: {order['contact']}")

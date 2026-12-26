@@ -238,23 +238,23 @@ def audit_listing(draft: dict, facts: list[dict]) -> list[dict]:
         return _mock_audit(draft, facts)
 
 
-NON_ANSWER_PHRASES = (
-    "don't know",
-    "do not know",
-    "dont know",
-    "not sure",
-    "no idea",
-    "skip",
-    "n/a",
-    "not applicable",
-    "none",
-    "nothing to add",
+_NON_ANSWER = re.compile(r"\b(don't know|do not know|dont know|not sure|no idea|n/a|not applicable|nothing to add)\b")
+# "None" and "skip" also occur in real answers ("there is none like it"), so they must be all there is.
+_SKIP_WORDS = {"none", "skip", "nothing"}
+_SKIP_FILLER = set(
+    "a are for i id is it ill know known let lets me no now of one please question so that the there these this to us "
+    "we will would like".split()
 )
 
 
 def is_non_answer(text: str) -> bool:
-    norm = (text or "").strip().lower()
-    return any(phrase in norm for phrase in NON_ANSWER_PHRASES)
+    norm = (text or "").replace("\u2019", "'").strip().lower()
+    if _NON_ANSWER.search(norm):
+        return True
+    words = re.findall(r"[a-z0-9]+", norm.replace("'", ""))
+    skips = [i for i, word in enumerate(words) if word in _SKIP_WORDS]
+    # nothing but filler, and "none like it" is an answer while "I would like to skip" is not
+    return bool(skips) and set(words) <= _SKIP_WORDS | _SKIP_FILLER and "like" not in words[skips[0]:]
 
 
 def _facts_block(facts: list[dict]) -> str:
@@ -408,9 +408,23 @@ def _resembles_a_fact(sentence: str, facts: list[dict]) -> bool:
     return any(len(words & _tokens(f["text"])) >= 0.3 * len(_tokens(f["text"])) for f in facts)
 
 
-def parse_price(text: str) -> Optional[int]:
-    digits = re.sub(r"[^0-9]", "", text or "")
-    return int(digits) if digits else None
+_PRICE = re.compile(r"(?<!\d)(\d[\d,]*(?:\.\d{1,2})?)(?!\d)\s*(k|thousand|lakhs?)?\b", re.IGNORECASE)
+
+
+def parse_price(text: str) -> int | float | None:
+    """The one price in the text, or None when there is no number or more than one."""
+    scale = {"": 1, "k": 1000, "thousand": 1000, "lakh": 100_000, "lakhs": 100_000}
+    found = {
+        round(float(number.replace(",", "")) * scale[unit.lower()], 2) for number, unit in _PRICE.findall(text or "")
+    }
+    price = found.pop() if len(found) == 1 else None
+    if not price:
+        return None
+    return int(price) if price == int(price) else price
+
+
+def format_price(price: int | float) -> str:
+    return f"{price:.2f}" if price % 1 else str(int(price))
 
 
 _KB_PRICE = {"price", "cost", "much", "howmuch", "rupees", "rs", "inr", "rate", "charge", "pay", "pricing", "expensive", "cheap", "dollar", "money", "worth", "priced"}

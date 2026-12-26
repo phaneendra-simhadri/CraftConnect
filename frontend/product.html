@@ -33,7 +33,7 @@
       const s=d.safe||{};let html="<div class='trust-banner'>Every statement below is checked against facts the maker confirmed.</div>";
       if(d.photo_url)html+="<img src='"+d.photo_url+"' alt='' style='width:100%;border-radius:12px;margin-bottom:14px'/>";
       html+="<h1>"+esc(s.title||"Handmade piece")+"</h1><div class='tagline'>Handmade by the maker</div>";
-      if(d.price)html+="<div class='price' style='font-size:20px;margin:6px 0 4px'>\u20b9"+esc(d.price)+"</div>";
+      if(d.price)html+="<div class='price' style='font-size:20px;margin:6px 0 4px'>\u20b9"+d.price.toFixed(d.price%1?2:0)+"</div>";
       for(const f of QLABELS){if(s[f[0]])html+="<div class='buyer-section'><h2>"+f[1]+"</h2><p>"+esc(s[f[0]])+"</p></div>"}
       html+="<div style='margin:18px 0'><button id='buybtn' class='buybtn'>Buy now</button></div>";
       document.getElementById("detail").innerHTML=html;

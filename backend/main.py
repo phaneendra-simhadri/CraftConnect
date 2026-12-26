@@ -343,6 +343,8 @@ def _whatsapp_turn(session, text: str, photo: tuple | None) -> tuple[list[str], 
             return reply["messages"], None
     if (
         session.listing.published
+        and session.stage != "correct"
+        and not interview.is_fix(text)
         and not interview.is_publish(text)
         and not interview.is_new_listing(text)
         and buyer.answer_oldest_question(session, text)

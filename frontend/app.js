@@ -12,6 +12,7 @@ const toast = document.getElementById("toast");
 
 let sessionId = localStorage.getItem("stl_session") || null;
 let busy = false;
+let stage = "";
 let pendingQ = [];
 const seenQ = {};
 const seenOrders = {};
@@ -123,6 +124,7 @@ function handleResponse(resp) {
   if (resp.buyer_url && resp.listing && resp.listing.published) {
     resp.listing.buyer_path = resp.buyer_url;
   }
+  stage = resp.stage || stage;
   const messages = resp.messages || [];
   messages.forEach((text) => addBubble(text, false));
   if (resp.listing) addListingCard(resp.listing);
@@ -171,7 +173,7 @@ async function pollSeller() {
         false
       );
     });
-    if (fresh.length) setQuick(["Publish", "Fix something"]);
+    if (fresh.length && stage !== "correct") setQuick(["Publish", "Fix something"]);
   } catch (err) {}
 }
 
@@ -187,7 +189,7 @@ async function pollOrders() {
           o.title +
           "'\nQty: " +
           o.quantity +
-          (o.price ? "\nPrice: " + o.price : "") +
+          (o.price ? "\nPrice: " + o.price.toFixed(o.price % 1 ? 2 : 0) : "") +
           "\nBuyer: " +
           o.name +
           (o.contact ? "\nContact: " + o.contact : "") +
@@ -202,7 +204,9 @@ async function pollOrders() {
 async function send(text) {
   if (busy || !text) return;
   const low = text.toLowerCase();
-  if (pendingQ.length && low !== "publish" && !low.includes("new listing")) {
+  // while a correction is under way, a reply belongs to it and not to a waiting buyer
+  const command = low === "publish" || low === "fix something" || low.includes("new listing");
+  if (pendingQ.length && stage !== "correct" && !command) {
     return sendSellerAnswer(text);
   }
   busy = true;
