@@ -5,11 +5,13 @@ Run:  python -m evals.run            dev and held-out products
 
 No model or key is used. "Keyword auditor" is the first offline guard. "Approves everything"
 stands for the worst model possible, so it shows what the grounding check catches by itself.
+Buyer questions are looked up without a model as well.
 """
 
 import sys
 
-from backend import grounding, guard, openai_client
+from backend import grounding, guard, interview, openai_client
+from evals import questions
 from evals.claims import DEV, HELD_OUT
 
 
@@ -70,6 +72,18 @@ def measure(products, check):
     return invented, true, mistakes
 
 
+def _one_fact_each():
+    return [{"type": q["key"], "text": q["key"]} for q in interview.QUESTIONS]
+
+
+def measure_questions(rows):
+    """(right, wrong answers, maker asked without need), looking facts up without a model."""
+    got = [(openai_client._known_answer(question, _one_fact_each(), []) or "", want) for question, want in rows]
+    right = sum(answer == want for answer, want in got)
+    wrong = sum(bool(answer) and answer != want for answer, want in got)
+    return right, wrong, len(got) - right - wrong
+
+
 def main():
     for name, products in (("Dev", DEV), ("Held-out", HELD_OUT)):
         print(f"{name}: {len(products)} products")
@@ -79,6 +93,10 @@ def main():
                   f"true kept {sum(true)}/{len(true)}")
             if "--errors" in sys.argv:
                 print("".join(f"      {m}\n" for m in mistakes), end="")
+    print("Buyer questions")
+    for name, rows in (("Dev", questions.DEV), ("Held-out", questions.HELD_OUT), ("Fresh", questions.FRESH)):
+        right, wrong, asked = measure_questions(rows)
+        print(f"  {name:<9} right {right}/{len(rows)}   wrong answer {wrong}   maker asked without need {asked}")
 
 
 if __name__ == "__main__":

@@ -160,7 +160,7 @@ def _continue_correction(session: Session, text: str):
     if topic and detail and interview.is_confirm(text):
         new = " ".join(f["text"] for f in session.pending_facts)
         old = [f["text"] for f in _commit_pending(session)]
-        buyer.refresh_answers(session.listing, old, new)
+        buyer.refresh_answers(session, session.listing, topic, old, new)
         return _listing_reply(session, prefix="Updated with your correction.")
     if interview.is_publish(text):
         if detail:

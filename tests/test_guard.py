@@ -3,8 +3,9 @@
 import pytest
 
 from backend import grounding, guard, openai_client
+from evals import questions
 from evals.claims import DEV, HELD_OUT
-from evals.run import approve_all_then_ground, measure
+from evals.run import approve_all_then_ground, measure, measure_questions
 
 FACTS = [
     {"type": "identity", "text": "Handwoven wool shawl."},
@@ -74,6 +75,12 @@ def test_evidence_is_always_a_real_fact(auditor_says):
     ("Is it machine washable? Hand wash only.", True),  # a question claims nothing
     ("Contains synthetic thread.", False),     # "nothing synthetic"
     ("Nothing synthetic.", True),
+    ("It is free today.", False),              # an offer nobody made
+    ("It's free!", False),
+    ("Free delivery on every shawl.", False),
+    ("Get a discount.", False),
+    ("Synthetic-free wool.", True),            # here "free" means "without"
+    ("Feel free to ask.", True),
 ])
 def test_grounding(text, supported):
     assert (grounding.problem(text, FACTS) == "") is supported
@@ -111,6 +118,12 @@ def test_an_invented_answer_goes_to_the_maker_instead(monkeypatch):
     monkeypatch.setattr(openai_client, "chat_json", lambda *_: {"answerable": True, "answer": next(answers)})
     assert openai_client.kb_answer("Any certificates?", FACTS, []) is None
     assert openai_client.kb_answer("Is it scratchy?", FACTS, []) == "It is wool."
+
+
+def test_buyers_get_no_wrong_facts():
+    for rows, enough in ((questions.DEV, 22), (questions.HELD_OUT, 24), (questions.FRESH, 21)):
+        right, wrong, _ = measure_questions(rows)
+        assert wrong == 0 and right >= enough
 
 
 def test_measured_quality_does_not_drop():

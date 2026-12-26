@@ -4,6 +4,7 @@ Maker routes need the private session id, sent in the body or the X-Session-Id h
 Buyer routes use the public product id, which gives no access to the maker's side.
 """
 
+import asyncio
 from pathlib import Path
 from urllib.parse import quote
 
@@ -24,10 +25,12 @@ FRONTEND = ROOT / "frontend"
 # An uploaded file is served back from this site, so it must be a type a browser cannot run.
 PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+WEBHOOK_SECONDS = 10  # Twilio gives up after 15
 
 app = FastAPI(title="Craft Connect")
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
 limiter = RateLimiter()
+_late_replies: set[asyncio.Task] = set()  # keeps them alive until they are sent
 
 if settings.demo_data:
     add_demo_products()
@@ -206,7 +209,17 @@ async def photo(request: Request, session_id: str = Form(""), image: UploadFile 
 def seller_questions(x_session_id: str = Header("")):
     session = store.find(x_session_id)
     pending = buyer.pending_questions(session) if session else []
-    return {"questions": [{"question_id": q["id"], "question": q["question"], "title": item.audit["safe"]["title"]} for item, q in pending]}
+    return {
+        "questions": [
+            {
+                "question_id": q["id"],
+                "question": q["question"],
+                "earlier": q.get("earlier", ""),
+                "title": item.audit["safe"]["title"],
+            }
+            for item, q in pending
+        ]
+    }
 
 
 @app.post("/api/seller/answer")
@@ -318,6 +331,23 @@ async def twilio_webhook(request: Request):
             return Response(status_code=403)
 
     session = store.for_phone(transport.normalize_number(form.get("From", "")))
+    work = asyncio.create_task(_whatsapp_reply(session, form, settings.public_base_url or host_url))
+    done, _ = await asyncio.wait({work}, timeout=WEBHOOK_SECONDS)
+    if done:
+        return _twiml(work.result())
+    # A model can take longer than Twilio waits. Answer now, and send the reply as its own message.
+    late = asyncio.create_task(_send_when_ready(session.phone, work))
+    _late_replies.add(late)
+    late.add_done_callback(_late_replies.discard)
+    return _twiml([])
+
+
+async def _send_when_ready(phone: str, work: asyncio.Task) -> None:
+    messages = await work
+    await run_in_threadpool(transport.send_whatsapp, phone, "\n\n".join(messages))
+
+
+async def _whatsapp_reply(session, form: dict, base_url: str) -> list[str]:
     text = (form.get("Body", "") or "").strip()
     photo = None
     for index in range(int(form.get("NumMedia", "0") or "0")):
@@ -331,9 +361,7 @@ async def twilio_webhook(request: Request):
         elif content_type.startswith("audio") or content_type in ("video/ogg", "application/ogg"):
             text = await run_in_threadpool(openai_client.transcribe, data, "audio.ogg") or text
     messages, buyer_path = await _run(session, _whatsapp_turn, text, photo)
-    if buyer_path:
-        messages = [*messages, f"Buyer page: {settings.public_base_url or host_url}{buyer_path}"]
-    return _twiml(messages)
+    return [*messages, f"Buyer page: {base_url}{buyer_path}"] if buyer_path else messages
 
 
 def _whatsapp_turn(session, text: str, photo: tuple | None) -> tuple[list[str], str | None]:
@@ -341,6 +369,9 @@ def _whatsapp_turn(session, text: str, photo: tuple | None) -> tuple[list[str], 
         reply = agent.handle_photo(session, *photo)
         if not text or session.stage not in ("idle", "interview"):
             return reply["messages"], None
+    waiting = buyer.pending_questions(session)
+    if waiting and session.stage == "review" and interview.is_greeting(text):
+        return [buyer.question_text(*waiting[0])], None  # a greeting is not the answer
     if (
         session.listing.published
         and session.stage != "correct"

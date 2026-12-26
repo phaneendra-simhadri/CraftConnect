@@ -80,10 +80,19 @@ _PROMISES = _stems(
     "exclusive rare limited government registered cooperative ngo charity donate family village father "
     "mother grandfather grandmother daughter son wife husband woman man child "
     # the exact piece
-    "exact identical oneofakind unique sample"
+    "exact identical oneofakind unique sample "
+    # offers
+    "freeofcharge discount sale voucher coupon bonus bargain cashback giveaway"
 )
 # Says that something is not so, for the rest of its clause.
 _NEGATORS = {"never", "not", "no", "nothing", "none", "neither", "nor", "avoid", "without", "cannot", "non", "away", "free"}
+
+# "Free" usually means "without" ("azo-free"). In "it is free" or "free delivery" it is an offer.
+_OFFERED_FREE = re.compile(
+    r"(?i)(^|[.!?:;]\s*|'s\s+|\b(?:is|are|for|gets?|a|with|your|ships?|shipped|delivered|comes?|includes?|"
+    r"completely|totally|absolutely)\s+)free\b(?!-)(?!\s+(?:of|from)\b(?!\s+(?:charge|cost)\b))"
+    r"|()\bfree(?=\s+(?:shipping|delivery|postage|gifts?|samples?|returns?|wrapping|today|of\s+(?:charge|cost))\b)"
+)
 
 _PLAIN = _stems(
     "a an the this that these those it its is are was be been being i we you your yours my our their his "
@@ -108,6 +117,7 @@ def _normalise(text: str) -> str:
     text = text.replace("\u2019", "'").replace("\u2013", "-").replace("\u2014", ", ")
     text = re.sub(r"(?i)\bcan't\b", "cannot", text)
     text = re.sub(r"(?i)n't\b", " not", text)
+    text = _OFFERED_FREE.sub(lambda m: (m[1] or "") + "freeofcharge", text)
     text = re.sub(r"(?i)'s\b", "", text)
     text = re.sub(r"(?i)\bone[ -]of[ -]a[ -]kind\b", "oneofakind", text)
     text = re.sub(r"(?i)\bin (\w+) water\b", r"\1", text)  # "wash in cold water" is "wash cold"
@@ -132,8 +142,10 @@ def _signed_stems(text: str) -> set:
     found = set()
     for clause in re.split(r"[,;:.!?()]|\bbut\b", text.lower()):
         positive = True
-        for word in _words(clause):
-            if word in _NEGATORS:
+        words = _words(clause)
+        for word, after in zip(words, [*words[1:], ""]):
+            # "free of azo" is about what follows, "azo-free wool" is not
+            if word in _NEGATORS and (word != "free" or after in ("of", "from")):
                 positive = False
             found.add((stem(word), positive))
     # "azo-free" and "no azo" say the same thing

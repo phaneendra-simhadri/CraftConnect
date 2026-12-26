@@ -7,16 +7,47 @@ to the maker, whose reply becomes a confirmed fact, so the next buyer is answere
 import time
 import uuid
 
-from . import grounding, openai_client, transport
+from . import grounding, interview, openai_client, questions, transport
 
 
-def refresh_answers(listing, old: list[str], new: str) -> None:
-    """After a correction, no automatic answer may still repeat what the maker took back."""
+def question_text(listing, entry: dict) -> str:
+    """A waiting question, as the maker sees it on WhatsApp."""
+    text = f"A buyer asked about '{listing.audit['safe']['title']}':\n\"{entry['question']}\"\n\n"
+    if entry.get("earlier"):
+        text += f"You answered: \"{entry['earlier']}\" You have changed the listing since then.\n\n"
+    return text + "Reply with the answer (text or voice note)."
+
+
+def _notify_maker(session, listing, entry: dict) -> None:
+    if session.phone:
+        transport.send_whatsapp(session.phone, question_text(listing, entry))
+
+
+def refresh_answers(session, listing, topic: str, old: list[str], new: str) -> None:
+    """After a correction, no buyer may still be told what the maker took back.
+
+    Automatic answers are updated. The maker's own replies are not rewritten: if one mentions the
+    corrected part and the new facts do not support it, the maker is asked again.
+    """
+    outdated = set(old)
+    for entry in listing.qa:
+        if "answered" not in entry or not interview.mentions(topic, f"{entry['question']} {entry['answer']}"):
+            continue
+        own = entry.get("facts", [])
+        others = [f for f in listing.ledger.all() if f["id"] not in own]
+        if grounding.problem(entry["answer"], others, strict=True):
+            listing.ledger.remove(own)
+            outdated.add(entry["answer"])
+            del entry["answered"]
+            entry.update(id=uuid.uuid4().hex[:10], created=time.time(), status="pending", facts=[],
+                         earlier=entry["answer"], answer="")
+            _notify_maker(session, listing, entry)
+
     facts = listing.ledger.to_facts()
-    kept = {entry["answer"] for entry in listing.qa if "answered" in entry}  # written by the maker
+    replies = {entry["answer"] for entry in listing.qa if "answered" in entry}
     for entry in listing.qa:
         answer = entry["answer"]
-        if answer and answer not in kept and (answer in old or grounding.problem(answer, facts)):
+        if answer and answer not in replies and (answer in outdated or grounding.problem(answer, facts)):
             entry["answer"] = new
 
 
@@ -31,12 +62,8 @@ def ask_buyer_question(session, listing, question: str, buyer_id: str | None) ->
         "created": time.time(),
     }
     listing.qa.append(entry)
-    if not answer and session.phone:
-        transport.send_whatsapp(
-            session.phone,
-            f"A buyer asked about '{listing.audit['safe']['title']}':\n\"{entry['question']}\"\n\n"
-            "Reply with the answer (text or voice note).",
-        )
+    if not answer:
+        _notify_maker(session, listing, entry)
     return entry
 
 
@@ -54,8 +81,11 @@ def answer_oldest_question(session, text: str) -> dict | None:
     listing, entry = pending[0]
     answer, _language = openai_client.translate_to_english(answer)
     facts = openai_client.extract_facts("buyer_question", entry["question"], answer)
-    listing.ledger.add_many(facts or [{"type": "general", "text": answer}])
-    entry.update(answer=answer, status="answered", answered=time.time())
+    added = listing.ledger.add_many(facts or [{"type": "general", "text": answer}])
+    entry.update(answer=answer, status="answered", answered=time.time(), facts=[f["id"] for f in added])
+    for other in listing.qa:  # everybody who asked the same gets this answer
+        if "answered" not in other and questions.same_question(other["question"], entry["question"]):
+            other.update(answer=answer, status="answered")
     return entry
 
 

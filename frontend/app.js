@@ -145,7 +145,7 @@ async function sendSellerAnswer(text) {
     const data = await res.json();
     typing.remove();
     if (data.ok) {
-      pendingQ.shift();
+      await pollSeller(); // one answer can settle several questions
       addBubble("Sent to the buyer and saved to the knowledge base.", false);
     } else {
       addBubble("No pending question to answer.", false);
@@ -162,13 +162,14 @@ async function pollSeller() {
   try {
     const res = await fetch("/api/seller/questions", { headers: { "X-Session-Id": sessionId || "" } });
     const data = await res.json();
-    const fresh = (data.questions || []).filter((q) => !seenQ[q.question_id]);
+    pendingQ = data.questions || [];
+    const fresh = pendingQ.filter((q) => !seenQ[q.question_id]);
     fresh.forEach((q) => {
       seenQ[q.question_id] = 1;
-      pendingQ.push(q);
       addBubble(
         "Buyer question about '" + q.title + "': " +
           q.question +
+          (q.earlier ? "\n\nYou answered: '" + q.earlier + "' You have changed the listing since then." : "") +
           "\n\n(Reply here - your answer goes to the buyer and into the knowledge base.)",
         false
       );

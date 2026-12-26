@@ -1,14 +1,19 @@
+import functools
 import json
+import logging
 import re
 from typing import Any, Optional
 
-from . import grounding, prompts
+from . import grounding, prompts, questions
 from .config import settings
 
 try:
-    from openai import OpenAI
+    from openai import APIStatusError, OpenAI
 except Exception:
     OpenAI = None
+
+log = logging.getLogger("uvicorn.error")  # shown in the host's log
+MODEL_TIMEOUT = 30  # seconds; the library would wait ten minutes
 
 
 LISTING_FIELDS = [
@@ -34,9 +39,13 @@ _PHOTO_WORDS = {"photo", "photograph", "picture", "exact", "one of a kind", "one
 def _client():
     if not settings.llm_enabled or OpenAI is None:
         return None
-    if settings.openai_base_url:
-        return OpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
-    return OpenAI(api_key=settings.openai_api_key)
+    return _connect(settings.openai_api_key, settings.openai_base_url)
+
+
+@functools.lru_cache(maxsize=1)
+def _connect(api_key: str, base_url: str):
+    """One client for all calls: setting one up is slow, and it reuses its connections."""
+    return OpenAI(api_key=api_key, base_url=base_url or None, timeout=MODEL_TIMEOUT, max_retries=1)
 
 
 def _extract_json(text: str) -> dict:
@@ -57,24 +66,23 @@ def chat_json(system: str, user: str) -> dict:
     client = _client()
     if client is None:
         raise RuntimeError("llm disabled")
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    request = {
+        "model": settings.openai_model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "temperature": 0.2,
+    }
     try:
-        response = client.chat.completions.create(
-            model=settings.openai_model,
-            messages=messages,
-            temperature=0.2,
-            response_format={"type": "json_object"},
-        )
-    except Exception:
-        response = client.chat.completions.create(
-            model=settings.openai_model,
-            messages=messages,
-            temperature=0.2,
-        )
-    return _extract_json(response.choices[0].message.content or "{}")
+        try:
+            response = client.chat.completions.create(**request, response_format={"type": "json_object"})
+        except APIStatusError as exc:
+            if exc.status_code not in (400, 422):
+                raise
+            response = client.chat.completions.create(**request)  # this service has no JSON mode
+        return _extract_json(response.choices[0].message.content or "{}")
+    except Exception as exc:
+        # Callers carry on without a model, so a wrong key would otherwise go unnoticed.
+        log.warning("Model call failed (%s). Continuing without it.", type(exc).__name__)
+        raise
 
 
 def _is_gemini() -> bool:
@@ -206,7 +214,7 @@ def draft_listing(facts: list[dict]) -> dict:
         payload = chat_json(prompts.DRAFT_SYSTEM, prompts.draft_user(facts_block))
         return {field: str(payload.get(field, "")).strip() for field in LISTING_FIELDS}
     except Exception:
-        return _mock_draft(facts)
+        return _plain_draft(facts)
 
 
 def audit_listing(draft: dict, facts: list[dict]) -> list[dict]:
@@ -327,7 +335,8 @@ def _mock_extract(question_type: str, answer: str) -> list[dict]:
     return [{"type": question_type, "text": answer}]
 
 
-def _mock_draft(facts: list[dict]) -> dict:
+def _plain_draft(facts: list[dict]) -> dict:
+    """A listing without a model: the maker's facts, put in order. Nothing is added."""
     by_type: dict[str, list[str]] = {}
     for fact in facts:
         by_type.setdefault(fact["type"], []).append(fact["text"])
@@ -337,25 +346,15 @@ def _mock_draft(facts: list[dict]) -> dict:
         return values[0] if values else default
 
     title = first("identity") or first("material", "Handmade Piece")
-    story = first("provenance") or first("material", "A handmade piece.")
+    story = first("provenance") or first("material")
     materials = first("material", "")
-    care = first("care", "Machine wash on a gentle cycle and tumble dry low.")
-    if first("care"):
-        care = care.rstrip(".") + ". It is also machine washable."
     prod_bits = []
     for _t in ("process", "making_time", "delivery"):
         _v = first(_t)
         if _v and _v not in prod_bits:
             prod_bits.append(_v.rstrip("."))
-    if prod_bits:
-        production = ". ".join(prod_bits) + ". Ships within two days."
-    else:
-        production = "Each piece is made to order."
+    production = ". ".join(prod_bits) + "." if prod_bits else ""
     variations = first("variation", "")
-    cultural_base = first("cultural", "")
-    cultural_note = (
-        cultural_base.rstrip(".") + ". This traditional motif symbolises prosperity and good fortune."
-    ).strip()
     photo_note = first("photo", "")
 
     faq_lines = []
@@ -373,13 +372,27 @@ def _mock_draft(facts: list[dict]) -> dict:
         "title": title or "Handmade Piece",
         "story": story,
         "materials": materials,
-        "care": care,
+        "care": first("care"),
         "production": production,
         "variations": variations,
-        "cultural_note": cultural_note,
+        "cultural_note": first("cultural"),
         "photo_note": photo_note,
         "buyer_faq": buyer_faq,
     }
+
+
+def _mock_draft(facts: list[dict]) -> dict:
+    """Stands in for a model that invents things: false claims are planted for the guard to catch."""
+    draft = _plain_draft(facts)
+
+    def plant(field: str, lie: str, alone: str) -> None:
+        draft[field] = f"{draft[field].rstrip('.')}. {lie}" if draft[field] else alone
+
+    meaning = "This traditional motif symbolises prosperity and good fortune."
+    plant("care", "It is also machine washable.", "Machine wash on a gentle cycle and tumble dry low.")
+    plant("production", "Ships within two days.", "Each piece is made to order.")
+    plant("cultural_note", meaning, meaning)
+    return draft
 
 
 def _mock_audit(draft: dict, facts: list[dict]) -> list[dict]:
@@ -427,38 +440,8 @@ def format_price(price: int | float) -> str:
     return f"{price:.2f}" if price % 1 else str(int(price))
 
 
-_KB_PRICE = {"price", "cost", "much", "howmuch", "rupees", "rs", "inr", "rate", "charge", "pay", "pricing", "expensive", "cheap", "dollar", "money", "worth", "priced"}
-_KB_COLOUR = {"colour", "color", "shade", "hue", "tone"}
-_KB_CARE = {"wash", "washing", "washable", "dry", "clean", "cleanable", "launder", "care"}
-_KB_PHOTO = {"photo", "photograph", "picture", "exact", "same", "receive"}
-_KB_TIME = {"long", "time", "delivery", "deliver", "ship", "shipping", "weeks", "days", "takes", "wait", "ready"}
-_KB_VARY = {"vary", "varies", "variation", "differ", "difference", "unique", "identical", "same", "consistent"}
-_KB_CULTURE = {"meaning", "mean", "symbol", "symbolise", "symbolize", "culture", "cultural", "tradition", "heritage", "significance"}
-_KB_MATERIAL = {"material", "fabric", "made", "cotton", "silk", "wool", "dye", "colour", "color", "thread"}
-_KB_DELIVERY = {"deliver", "delivered", "delivery", "arrive", "arrives", "arrival", "shipping", "ship", "ships", "dispatch", "courier", "receive"}
-_KB_MAKING = {"make", "makes", "making", "produce", "produced", "production", "long", "weeks", "week", "days", "day", "takes", "take", "craft"}
-_KB_REQUEST_PHRASES = (
-    "can you",
-    "could you",
-    "would you",
-    "do you",
-    "make it",
-    "make this",
-    "custom",
-    "customi",
-    "available in",
-    "come in",
-    "other colour",
-    "other color",
-    "different colour",
-    "different color",
-    "another colour",
-    "another color",
-)
-
-
 def mock_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
-    hit = _keyword_kb_answer(question, facts, qa_history)
+    hit = _known_answer(question, facts, qa_history)
     if hit:
         return hit
     # fuzzy: answer only on strong overlap (>=0.7) to avoid mis-matches
@@ -478,51 +461,22 @@ def mock_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> 
     return None
 
 
-def _keyword_kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
-    """Deterministic high-confidence match (used first so common questions never misfire)."""
-    qt = _tokens(question)
-    # 1. a previously answered, genuinely similar question wins (learned knowledge)
+def _known_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
+    """An earlier answer to the same question, or the fact this kind of question asks for."""
     for item in reversed(qa_history):
-        if item.get("status") == "answered" and item.get("answer"):
-            base = _tokens(item.get("question", ""))
-            if base and len(base & qt) / max(len(base), 1) >= 0.6:
-                return item["answer"]
-    # 2. customisation-style requests with no learned answer must reach the seller
-    if any(phrase in (question or "").lower() for phrase in _KB_REQUEST_PHRASES):
-        return None
-    by = {}
-    for fact in facts:
-        by.setdefault(fact["type"], []).append(fact["text"])
-
-    def first(ftype):
-        values = by.get(ftype)
-        return values[0] if values else None
-
-    checks = [
-        (_KB_PRICE, "price"),
-        (_KB_CARE, "care"),
-        (_KB_COLOUR, "colour"),
-        (_KB_DELIVERY, "delivery"),
-        (_KB_MAKING, "making_time"),
-        (_KB_PHOTO, "photo"),
-        (_KB_TIME, "process"),
-        (_KB_VARY, "variation"),
-        (_KB_CULTURE, "cultural"),
-        (_KB_MATERIAL, "material"),
-    ]
-    for words, ftype in checks:
-        if qt & words and first(ftype):
-            return first(ftype)
-    return None
+        if item.get("status") == "answered" and item.get("answer") and questions.same_question(item["question"], question):
+            return item["answer"]
+    topic = questions.topic_of(question)
+    return next((f["text"] for f in facts if f["type"] == topic), None)
 
 
 def kb_answer(question: str, facts: list[dict], qa_history: list[dict]) -> Optional[str]:
     # 1. deterministic match (learned answers + common buyer questions)
-    kw = _keyword_kb_answer(question, facts, qa_history)
-    if kw:
-        return kw
+    known = _known_answer(question, facts, qa_history)
+    if known:
+        return known
     # 2. customisation-style requests reach the seller rather than being guessed by the LLM
-    if any(phrase in (question or "").lower() for phrase in _KB_REQUEST_PHRASES):
+    if questions.is_request(question):
         return None
     client = _client()
     if client is None:

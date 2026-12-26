@@ -57,7 +57,7 @@ To use a real model, copy `.env.example` to `.env`, set `OPENAI_API_KEY`, and re
 
 ```powershell
 pip install -r requirements-dev.txt
-python -m pytest               # guard, chat, privacy, saved data and limits
+python -m pytest               # guard, chat, privacy, saved data, limits and real keys
 python -m scripts.smoke_test   # the whole flow, maker to buyer
 python -m evals.run --errors   # measure the guard
 python -m scripts.demo         # one interview in the terminal
@@ -74,31 +74,45 @@ docker build -t craftconnect .
 docker run -p 8000:8000 -e DEMO_DATA=true -v craftconnect:/app/data craftconnect
 ```
 
-## Going live on WhatsApp (Twilio)
+## Going live
+
+The same code runs the demo and the real service. Only the settings differ:
+
+| Setting | Needed for | Value |
+|---|---|---|
+| `OPENAI_API_KEY` | A real model | A key from OpenAI or any service with the same API |
+| `USE_MOCK_LLM` | A real model | `false`. The Render demo sets it to `true`, which ignores the key |
+| `OPENAI_BASE_URL`, `OPENAI_MODEL` | Another service than OpenAI | See `.env.example` for Groq |
+| `OPENAI_TRANSCRIBE_MODEL` or `GROQ_API_KEY` | Voice notes | Whisper, if the chat service has no speech model |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | WhatsApp | From the Twilio console |
+| `TWILIO_WHATSAPP_FROM` | WhatsApp | `whatsapp:+...`, the sandbox number or your own approved sender |
+| `PUBLIC_BASE_URL` | WhatsApp | The public https address, without a slash at the end |
+| `DEMO_DATA` | A shop without samples | `false` |
+
+It also needs a disk at `/app/data` that the container's `app` user can write to. Without one, every restart empties the shop. Run a single instance, because the data lives in one SQLite file. `/api/health` shows whether the model and WhatsApp are switched on, and a failed model call is written to the log.
+
+### WhatsApp (Twilio)
 
 The artisan side runs over WhatsApp and the buyer side is a plain web link, so the buyer never needs WhatsApp.
 
 1. Create a Twilio account and open **Messaging > Try out WhatsApp**. Send the join code from your phone to the number Twilio provides.
-2. Add credentials to `.env`:
-
-   ```
-   TWILIO_ACCOUNT_SID=AC...
-   TWILIO_AUTH_TOKEN=...
-   OPENAI_API_KEY=sk-...      # only needed for voice-note transcription
-   ```
-
-3. Start with a public tunnel:
+2. Set the values above, in `.env` on your own machine or in the host's settings.
+3. On your own machine, start with a public tunnel. The address is printed, and `cloudflared` is preferred over ngrok:
 
    ```powershell
    python app.py --live
    ```
 
-   The public HTTPS URL is printed. It prefers `cloudflared` if installed, otherwise ngrok.
-
-4. In the **Try out WhatsApp** settings, set the inbound message webhook to `https://<your-url>/webhook/twilio` (POST, `application/x-www-form-urlencoded`), and save.
+4. In the **Try out WhatsApp** settings, set the inbound message webhook to `https://<your-address>/webhook/twilio` (POST), and save.
 5. Message the number as the maker, then reply `Publish` to get the buyer link to share.
 
-Each phone number has its own session, so several testers can share a single number. Once the Twilio credentials are set, the webhook accepts only requests signed by Twilio. Trial accounts can only message numbers that have joined, but buyers use the web link and do not need to join.
+Each phone number has its own session. Once the Twilio credentials are set, the webhook accepts only requests signed by Twilio. A reply that takes longer than ten seconds is sent as a separate message, and long texts are split.
+
+The sandbox reaches only numbers that have joined. Real makers need a WhatsApp sender approved through Twilio. WhatsApp also allows free text only within 24 hours of the maker's last message. After that, a notice about a buyer's question needs an approved template, which this app does not have yet. The question waits, and the maker sees it when they next say hello.
+
+### Before real customers
+
+Not built yet: maker login, a review step before a listing is public, payments, backups and message templates.
 
 ## Project layout
 
@@ -108,6 +122,7 @@ backend/
   main.py              FastAPI routes: maker, storefront, buyer Q&A, orders, Twilio webhook
   agent.py             interview -> draft -> guard -> reply, plus translation
   interview.py         compulsory and optional questions, reply keywords
+  questions.py         which fact answers a buyer's question
   ledger.py            the confirmed-facts Claim Ledger
   draft.py             listing generation
   guard.py             decides which claims a listing may keep
@@ -125,7 +140,7 @@ frontend/
   buyer.html           buyer page with provenance
   shop.html            storefront listing all published products
   product.html         product detail with Q&A and a Buy now button
-tests/                 guard, chat, privacy, saved data and limits
+tests/                 guard, chat, privacy, saved data, limits and real keys
 evals/                 labelled claims and the measurement below
 scripts/               demo and smoke tests
 docs/                  architecture document, regenerated by scripts/make_docs.py
@@ -149,6 +164,13 @@ Answers to buyers go through the same check. An answer the facts do not support 
 | **Grounding check, with a model that approves everything** | **27 of 28** | **25 of 25** |
 
 This is a small set written by the project itself, and no real model was involved. It shows what the check catches when the model is always wrong, not how often a real listing is right.
+
+Buyer questions are matched to facts by rules as well. `evals/questions.py` has 24 questions written after the rules were finished:
+
+| Lookup | Right | Wrong answer | Maker asked without need |
+|---|---:|---:|---:|
+| First version, single words | 15 | 5 | 4 |
+| **Form of the question** | **21** | **0** | **3** |
 
 ## Who can see what
 

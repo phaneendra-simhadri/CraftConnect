@@ -36,6 +36,9 @@ class Ledger:
         self.add_many(facts, source_turn)
         return old
 
+    def remove(self, ids: list[int]) -> None:
+        self._facts = [f for f in self._facts if f["id"] not in ids]
+
     def all(self) -> list[dict]:
         return list(self._facts)
 

@@ -59,8 +59,45 @@ def test_a_reworded_answer_is_refreshed_too(client, maker):
     listing = store.find(maker["session_id"]).listing
     listing.qa.append({"question": "Slow?", "answer": "It arrives in 4 weeks.", "status": "answered"})
     old = [f["text"] for f in listing.ledger.replace("delivery", [{"type": "delivery", "text": "Ships in one week."}])]
-    buyer.refresh_answers(listing, old, "Ships in one week.")
+    buyer.refresh_answers(store.find(maker["session_id"]), listing, "delivery", old, "Ships in one week.")
     assert listing.qa[0]["answer"] == "Ships in one week."
+
+
+def test_the_maker_is_asked_again_about_an_outdated_reply(client, maker):
+    sid, product = maker["session_id"], maker["product_id"]
+    replies = {"Can you send it faster?": "Yes, delivery in five days.", "Can you make it in pink?": "Yes, in two weeks."}
+    for question, reply in replies.items():
+        ask(client, product, question)
+        client.post("/api/seller/answer", json={"session_id": sid, "answer": reply})
+    ask(client, product, "Can you send it faster?")  # repeats the maker's reply
+
+    say(client, sid, "delivery: ships in one week")
+    say(client, sid, "yes")
+    waiting = client.get("/api/seller/questions", headers={"X-Session-Id": sid}).json()["questions"]
+    assert [(q["question"], q["earlier"]) for q in waiting] == [("Can you send it faster?", replies["Can you send it faster?"])]
+    assert not any("five days" in f["text"] for f in store.find(sid).listing.ledger.all())
+    answers = [item["answer"] for item in client.get(f"/api/buyer/thread/{product}").json()["qa"]]
+    assert answers == ["", "Yes, in two weeks.", "Ships in one week."]  # the reply about pink is not touched
+
+    client.post("/api/seller/answer", json={"session_id": sid, "answer": "Yes, in four days for a small fee."})
+    assert ask(client, product, "Could you send it faster please?")["answer"] == "Yes, in four days for a small fee."
+
+
+def test_an_answer_about_pink_is_not_reused_for_red(client, maker):
+    sid, product = maker["session_id"], maker["product_id"]
+    ask(client, product, "Can you make it in pink?")
+    client.post("/api/seller/answer", json={"session_id": sid, "answer": "Yes, pink is possible."})
+    assert ask(client, product, "Could you make this in pink, please?")["answer"] == "Yes, pink is possible."
+    assert ask(client, product, "Can you make it in red?")["status"] == "pending"
+
+
+def test_one_answer_reaches_everybody_who_asked(client, maker):
+    sid, product = maker["session_id"], maker["product_id"]
+    for question in ("Can you make it in pink?", "Could you make it in pink please?", "Can you make it in red?"):
+        ask(client, product, question)
+    client.post("/api/seller/answer", json={"session_id": sid, "answer": "Yes, pink is possible."})
+    thread = client.get(f"/api/buyer/thread/{product}").json()["qa"]
+    assert [item["status"] for item in thread] == ["answered", "answered", "pending"]
 
 
 def test_fix_something_asks_for_the_part(client, maker):

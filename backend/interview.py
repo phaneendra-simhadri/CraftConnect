@@ -187,6 +187,10 @@ def named_part(text: str) -> str:
     return PARTS.get(" ".join(_words(text)).replace("color", "colour"), "")
 
 
+def mentions(part: str, text: str) -> bool:
+    return bool(_PART_WORDS[part] & set(_words(text)))
+
+
 def find_part(text: str) -> tuple[str, str]:
     """Which part a correction is about, and its text. The part is "" unless exactly one fits."""
     text = re.sub(r"(?i)^\s*(no|nope|sorry|actually)\s*,\s*", "", text)
